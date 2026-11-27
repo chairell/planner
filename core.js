@@ -364,9 +364,309 @@
     return d + `L${f(last[0])},${f(last[1])}`;
   }
 
+  // ---------- What-if scenarios ----------
+  // Day number 0 (1970-01-01) was a Thursday.
+  const isWeekend = n => { const w = ((n + 4) % 7 + 7) % 7; return w === 0 || w === 6; };
+  function weekendDays(s, e) { let c = 0; if (s == null || e == null) return 0; for (let n = s; n <= e; n++) if (isWeekend(n)) c++; return c; }
+
+  // Leaf tasks under id (or id itself when it has no subtasks).
+  function leavesOf(m, id) {
+    if (!m.children.has(id)) return [id];
+    const out = [];
+    const stack = [id];
+    while (stack.length) {
+      const x = stack.pop();
+      const kids = m.children.get(x);
+      if (kids) for (const k of kids) stack.push(k['Task ID']); else out.push(x);
+    }
+    return out;
+  }
+
+  // Seeds for "move this task (or every subtask of this summary) by delta days".
+  function shiftSeeds(m, id, delta) {
+    const seeds = new Map();
+    for (const lid of leavesOf(m, id)) {
+      const x = m.eff.get(lid);
+      if (x.s == null || x.e == null || isDone(m.byId.get(lid))) continue;
+      seeds.set(lid, { s: x.s + delta, e: x.e + delta });
+    }
+    return seeds;
+  }
+
+  // Dependencies broken by a set of dates, limited to links that touch a moved task.
+  function brokenLinks(m, w, moved) {
+    const out = [];
+    for (const d of m.deps) {
+      const a = d['Predecessor task ID'], b = d['Successor task ID'];
+      if (a === b || (!moved.has(a) && !moved.has(b))) continue;
+      if (m.children.has(a) || m.children.has(b)) continue;
+      const p = w.get(a), s = w.get(b);
+      if (!p || !s || p.s == null || s.s == null) continue;
+      const ms = minStart(d, p, s);
+      if (s.s < ms) out.push({ pred: m.byId.get(a), succ: m.byId.get(b), type: depType(d), earliest: ms, over: ms - s.s });
+    }
+    return out;
+  }
+
+  /* Compare ways to absorb a change. seeds: Map of task ID -> {s, e} (new day numbers)
+     for the tasks you moved. Returns up to four scenarios:
+       slide - everything after moves by the same amount and keeps its length
+       push  - later tasks move only as far as a dependency forces them
+       hold  - the next milestone (or the finish) stays put; tasks before it get shorter
+       only  - nothing else moves; broken links are listed
+     Nothing is written: the app applies the one you confirm. */
+  function scenarios(m, seeds) {
+    const orig = new Map();
+    for (const t of m.tasks) { const x = m.eff.get(t['Task ID']); orig.set(t['Task ID'], { s: x.s, e: x.e }); }
+    const leaf = id => !m.children.has(id);
+    const movable = id => leaf(id) && !isDone(m.byId.get(id)) && orig.get(id).s != null && orig.get(id).e != null;
+    const name = id => (m.byId.get(id) || {})['Task name'] || id;
+
+    // Everything downstream of the moved tasks.
+    const D = new Set();
+    const stack = [...seeds.keys()];
+    while (stack.length) {
+      const x = stack.pop();
+      for (const d of m.succ.get(x) || []) {
+        const b = d['Successor task ID'];
+        if (!seeds.has(b) && !D.has(b)) { D.add(b); stack.push(b); }
+      }
+    }
+    const topoD = m.topo.filter(id => D.has(id));
+
+    function run(mode, durOver, fixed) {
+      const w = new Map([...orig].map(([k, v]) => [k, { s: v.s, e: v.e }]));
+      const shift = new Map();
+      for (const [k, v] of seeds) { const o = orig.get(k); w.set(k, { s: v.s, e: v.e }); shift.set(k, { s: v.s - o.s, e: v.e - o.e }); }
+      if (mode === 'only') return w;
+      for (const id of topoD) {
+        if (!movable(id) || (fixed && fixed.has(id))) continue;
+        const o = orig.get(id);
+        const dur = durOver && durOver.has(id) ? durOver.get(id) : o.e - o.s + 1;
+        const cur = { s: o.s, e: o.s + dur - 1 };
+        let req = -Infinity, inh = null;
+        for (const d of m.pred.get(id) || []) {
+          const pid = d['Predecessor task ID'];
+          const p = w.get(pid);
+          if (!p || p.s == null || p.e == null) continue;
+          req = Math.max(req, minStart(d, p, cur));
+          const sh = shift.get(pid);
+          if (sh) { const t = depType(d); const v = t === 'FS' || t === 'FF' ? sh.e : sh.s; inh = inh == null ? v : Math.max(inh, v); }
+        }
+        let s = mode === 'slide' && inh != null ? o.s + inh : o.s;
+        if (req > s) s = req;
+        w.set(id, { s, e: s + dur - 1 });
+        shift.set(id, { s: s - o.s, e: s + dur - 1 - o.e });
+      }
+      return w;
+    }
+
+    const finishOf = w => { let f = null; for (const t of m.tasks) { const id = t['Task ID']; if (!leaf(id)) continue; const x = w.get(id); if (x.e != null) f = f == null ? x.e : Math.max(f, x.e); } return f; };
+    const reqStart = (w, id) => {
+      const o = orig.get(id);
+      let req = -Infinity;
+      for (const d of m.pred.get(id) || []) { const p = w.get(d['Predecessor task ID']); if (p && p.s != null && p.e != null) req = Math.max(req, minStart(d, p, o)); }
+      return req;
+    };
+
+    // Milestone to report on: the first one affected, else the first milestone at all.
+    const msIds = id => leaf(id) && isYes((m.byId.get(id) || {}).Milestone);
+    const byDate = (a, b) => (orig.get(a).s ?? Infinity) - (orig.get(b).s ?? Infinity);
+    const keyPool = [...seeds.keys(), ...topoD].filter(msIds).sort(byDate);
+    const allMs = m.tasks.map(t => t['Task ID']).filter(msIds).sort(byDate);
+
+    function pack(key, title, desc, w, extra) {
+      const moved = new Set();
+      const moves = [];
+      for (const t of m.tasks) {
+        const id = t['Task ID'];
+        if (!leaf(id)) continue;
+        const o = orig.get(id), n = w.get(id);
+        if (o.s === n.s && o.e === n.e) continue;
+        moved.add(id);
+        moves.push({ task: t, oldS: o.s, oldE: o.e, newS: n.s, newE: n.e, oldDur: o.s != null ? o.e - o.s + 1 : null, newDur: n.s != null ? n.e - n.s + 1 : null, seed: seeds.has(id) });
+      }
+      moves.sort((a, b) => (a.newS ?? 0) - (b.newS ?? 0));
+      const kid = keyPool[0] || allMs[0] || null;
+      const sc = {
+        key, title, desc, dates: w, moves,
+        conflicts: brokenLinks(m, w, moved),
+        milestone: kid ? { task: m.byId.get(kid), old: orig.get(kid).s, new: w.get(kid).s } : null,
+        finish: { old: finishOf(orig), new: finishOf(w) },
+        shortened: moves.filter(x => !x.seed && x.newDur < x.oldDur).length,
+        weekendDelta: moves.reduce((a, x) => a + weekendDays(x.newS, x.newE) - weekendDays(x.oldS, x.oldE), 0),
+        feasible: true, note: ''
+      };
+      return Object.assign(sc, extra || {});
+    }
+
+    const out = [];
+    if (!D.size) return [pack('only', 'Move this task only', 'Nothing depends on it, so nothing else moves.', run('only'))];
+    const slide = run('slide');
+    const push = run('push');
+    const sig = w => topoD.map(id => `${w.get(id).s},${w.get(id).e}`).join('|');
+    out.push(pack('slide', 'Slide what follows', 'Every later task moves by the same amount and keeps its length.', slide));
+    if (sig(push) !== sig(slide)) out.push(pack('push', 'Push only what’s needed', 'Later tasks move only as far as a dependency forces them. Spare time absorbs the rest.', push));
+
+    // Hold: keep the first milestone that would otherwise move (or the finish date).
+    const target = topoD.filter(id => msIds(id) && movable(id) && push.get(id).s > orig.get(id).s).sort(byDate)[0] || null;
+    const oldFin = finishOf(orig);
+    if (target || (finishOf(push) != null && oldFin != null && finishOf(push) > oldFin)) {
+      let region;
+      if (target) {
+        const anc = new Set();
+        const st = [target];
+        while (st.length) { const x = st.pop(); for (const d of m.pred.get(x) || []) { const a = d['Predecessor task ID']; if (D.has(a) && !anc.has(a)) { anc.add(a); st.push(a); } } }
+        region = [...anc];
+      } else region = [...D];
+      region = region.filter(id => movable(id) && !msIds(id) && (push.get(id).s !== orig.get(id).s || push.get(id).e !== orig.get(id).e));
+      const fixed = target ? new Set([target]) : null;
+      const ok = w => target ? reqStart(w, target) <= orig.get(target).s : finishOf(w) <= oldFin;
+      const at = f => {
+        const over = new Map(region.map(id => { const o = orig.get(id); return [id, Math.max(1, Math.round((o.e - o.s + 1) * f))]; }));
+        return run('push', over, fixed);
+      };
+      const label = target ? `Hold ${name(target)}` : 'Hold the finish date';
+      const what = target ? `${name(target)} stays on ${fromDnum(orig.get(target).s)}` : `The plan still finishes ${fromDnum(oldFin)}`;
+      const w0 = at(0);
+      if (region.length && ok(w0)) {
+        let lo = 0, hi = 1, best = w0;
+        for (let i = 0; i < 24; i++) { const mid = (lo + hi) / 2; const w = at(mid); if (ok(w)) { lo = mid; best = w; } else hi = mid; }
+        out.push(pack('hold', label, `${what}. Tasks before it get shorter to make room.`, best));
+      } else {
+        const earliest = target ? reqStart(w0, target) : finishOf(w0);
+        out.push(pack('hold', label, `${what} is not possible, even with every task before it cut to 1 day.`, w0,
+          { feasible: false, note: `Earliest possible: ${fromDnum(earliest)}` }));
+      }
+    }
+    out.push(pack('only', 'Move this task only', 'Nothing else moves. Any link it breaks is flagged.', run('only')));
+    return out;
+  }
+
+  // ---------- Quick commands ----------
+  const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+  // Read a date the way you'd type it. ref (day number) picks the nearest year.
+  function parseLooseDate(str, ref, todayIso) {
+    const s = String(str || '').trim().toLowerCase().replace(/(\d)(st|nd|rd|th)\b/g, '$1').replace(/,/g, ' ').replace(/\s+/g, ' ');
+    const today = dnum(todayIso || todayISO());
+    if (s === 'today') return today;
+    if (s === 'tomorrow') return today + 1;
+    let y = null, mo = null, d = null, x;
+    if ((x = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(s))) { y = +x[1]; mo = +x[2]; d = +x[3]; }
+    else if ((x = /^([a-z]{3,})\.? (\d{1,2})(?: (\d{4}))?$/.exec(s))) { mo = MONTHS.indexOf(x[1].slice(0, 3)) + 1; d = +x[2]; y = x[3] ? +x[3] : null; }
+    else if ((x = /^(\d{1,2}) ([a-z]{3,})\.?(?: (\d{4}))?$/.exec(s))) { mo = MONTHS.indexOf(x[2].slice(0, 3)) + 1; d = +x[1]; y = x[3] ? +x[3] : null; }
+    else if ((x = /^(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?$/.exec(s))) { mo = +x[1]; d = +x[2]; y = x[3] ? (+x[3] < 100 ? 2000 + +x[3] : +x[3]) : null; }
+    else return null;
+    if (!(mo >= 1 && mo <= 12 && d >= 1 && d <= 31)) return null;
+    const mk = yy => dnum(`${yy}-${pad(mo)}-${pad(d)}`);
+    if (y != null) return mk(y);
+    const base = ref != null ? ref : today;
+    const yr = new Date(base * DAY).getUTCFullYear();
+    return [yr - 1, yr, yr + 1].map(mk).sort((a, b) => Math.abs(a - base) - Math.abs(b - base))[0];
+  }
+
+  // Find a task in the plan by what you typed.
+  function findTask(m, q) {
+    const norm = s => String(s || '').toLowerCase().replace(/[“”"']/g, '').replace(/\s+/g, ' ').trim();
+    const nq = norm(q);
+    if (!nq) return { matches: [] };
+    const all = m.order.map(o => o.t);
+    const tiers = [
+      all.filter(t => norm(t['Task name']) === nq || norm(t['Task ID']) === nq),
+      all.filter(t => norm(t['Task name']).startsWith(nq)),
+      all.filter(t => norm(t['Task name']).includes(nq)),
+      all.filter(t => nq.split(' ').every(w => norm(t['Task name']).includes(w)))
+    ];
+    for (const tier of tiers) if (tier.length) return { matches: tier };
+    return { matches: [] };
+  }
+
+  /* Turn a short command into seeds for scenarios(). Understands:
+       Creative +3 · Key visual -1 · delay Build 2 days · pull in Review by 1
+       Creative slips 3 days · Launch 2 days later · Launch → Dec 14 · move Launch to 14 Dec
+       Key visual ends Dec 5 · Key visual starts Dec 6 · Email setup takes 2 days
+     Returns { seeds, task, label } or { error, candidates }. */
+  function parseCommand(m, text, todayIso) {
+    let s = String(text || '').trim().replace(/\s+/g, ' ');
+    if (!s) return { error: 'Type a change, like “Creative +3” or “Launch → Dec 14”.' };
+    let sign = 0;
+    const lead = /^(delay|push(?: back| out)?|slip|slide|move|shift|set|pull(?: in| forward)?|bring forward|advance)\s+/i.exec(s);
+    if (lead) { const v = lead[1].toLowerCase(); if (/^(delay|push|slip)/.test(v)) sign = 1; else if (/^(pull|bring|advance)/.test(v)) sign = -1; s = s.slice(lead[0].length); }
+
+    const resolve = q => {
+      const r = findTask(m, q.replace(/\s+(by|to|on)$/i, '').trim());
+      if (!r.matches.length) return { error: `No task matches “${q.trim()}”.` };
+      if (r.matches.length > 1) {
+        const exact = r.matches.filter(t => m.children.has(t['Task ID']));
+        if (exact.length === 1 && r.matches.every(t => t === exact[0] || leavesOf(m, exact[0]['Task ID']).includes(t['Task ID']))) return { task: exact[0] };
+        return { error: `“${q.trim()}” matches more than one task. Which one?`, candidates: r.matches.slice(0, 6), query: q.replace(/\s+(by|to|on)$/i, '').trim() };
+      }
+      return { task: r.matches[0] };
+    };
+    const nm = t => t['Task name'] || t['Task ID'];
+    let x;
+
+    // Duration: "X takes 4 days", "X duration 4", "X 4 days long"
+    if ((x = /^(.+?)\s+(?:takes|duration|lasts|length)\s+(\d+)(?:\s*d(?:ays?)?)?$/i.exec(s)) || (x = /^(.+?)\s+(\d+)\s*d(?:ays?)?\s+long$/i.exec(s))) {
+      const r = resolve(x[1]); if (r.error) return r;
+      const id = r.task['Task ID'];
+      if (m.children.has(id)) return { error: `“${nm(r.task)}” is a summary task. Set the length on one of its subtasks.` };
+      const e0 = m.eff.get(id); const n = +x[2];
+      if (e0.s == null) return { error: `“${nm(r.task)}” has no dates yet.` };
+      if (n < 1) return { error: 'A task needs at least 1 day.' };
+      return { seeds: new Map([[id, { s: e0.s, e: e0.s + n - 1 }]]), task: r.task, label: `${nm(r.task)} takes ${n} day${n > 1 ? 's' : ''}` };
+    }
+    // Start or end on a date: "X ends Dec 5", "X starts Dec 6"
+    if ((x = /^(.+?)\s+(ends?|finish(?:es)?|starts?|begins?)\s+(?:on\s+)?(.+)$/i.exec(s))) {
+      const r = resolve(x[1]);
+      const isEnd = /^(end|finish)/i.test(x[2]);
+      if (!r.error) {
+        const id = r.task['Task ID'], e0 = m.eff.get(id);
+        const dt = parseLooseDate(x[3], isEnd ? e0.e : e0.s, todayIso);
+        if (dt != null) {
+          if (e0.s == null) return { error: `“${nm(r.task)}” has no dates yet.` };
+          if (!isEnd || m.children.has(id) || isYes(r.task.Milestone)) {
+            const delta = dt - (isEnd ? e0.e : e0.s);
+            return { seeds: shiftSeeds(m, id, delta), task: r.task, label: `${nm(r.task)} ${isEnd ? 'ends' : 'starts'} ${fromDnum(dt)}` };
+          }
+          if (dt < e0.s) return { error: `That's before “${nm(r.task)}” starts (${fromDnum(e0.s)}).` };
+          return { seeds: new Map([[id, { s: e0.s, e: dt }]]), task: r.task, label: `${nm(r.task)} ends ${fromDnum(dt)}` };
+        }
+      }
+    }
+    // Move to a date: "X → Dec 14", "X to Dec 14", "X: 2026-12-14", "X Dec 14"
+    if ((x = /^(.+?)\s*(?:→|->|=>|:|\bto\b|\bon\b)\s*(.+)$/i.exec(s)) || (x = /^(.+?)\s+((?:[a-z]{3,}\.? \d{1,2}|\d{1,2} [a-z]{3,}|\d{4}-\d{1,2}-\d{1,2}|\d{1,2}\/\d{1,2})(?:,? \d{4})?)$/i.exec(s))) {
+      const r = resolve(x[1]);
+      if (!r.error) {
+        const id = r.task['Task ID'], e0 = m.eff.get(id);
+        const dt = parseLooseDate(x[2], e0.s, todayIso);
+        if (dt != null) {
+          if (e0.s == null) return { error: `“${nm(r.task)}” has no dates yet.` };
+          return { seeds: shiftSeeds(m, id, dt - e0.s), task: r.task, label: `${nm(r.task)} → ${fromDnum(dt)}` };
+        }
+      } else if (parseLooseDate(x[2], null, todayIso) != null) return r;
+    }
+    // Shift by days: "X +3", "X -2d", "X slips 3 days", "X by 2", "X 2 days later/earlier"
+    if ((x = /^(.+?)\s*(?:\b(slips?|slides?|moves?|by|later|earlier)\b\s*)?([+-]?)\s*(\d+)\s*(?:d|days?|wk|weeks?|w)?\s*(later|earlier|late|early)?$/i.exec(s))) {
+      let n = +x[4];
+      if (/w/i.test((s.match(/\d+\s*(wk|weeks?|w)\b/i) || [])[1] || '')) n *= 7;
+      let sg = x[3] === '-' ? -1 : x[3] === '+' ? 1 : 0;
+      if (!sg && /earl/i.test(x[5] || x[2] || '')) sg = -1;
+      if (!sg && (/later|late/i.test(x[5] || '') || /slip|slide/i.test(x[2] || ''))) sg = 1;
+      if (!sg) sg = sign;
+      if (!sg) return { error: `Add + or − to say which way, like “${x[1].trim()} +${n}”.` };
+      const r = resolve(x[1]); if (r.error) return r;
+      const seeds = shiftSeeds(m, r.task['Task ID'], sg * n);
+      if (!seeds.size) return { error: `“${nm(r.task)}” has nothing left to move (no dates, or already completed).` };
+      return { seeds, task: r.task, label: `${nm(r.task)} ${sg > 0 ? '+' : '−'}${n} day${n > 1 ? 's' : ''}` };
+    }
+    return { error: 'I couldn’t read that as a schedule change.' };
+  }
+
   const api = {
     DAY, pad, todayISO, nowStamp, parseDate, parseDateTime, dnum, fromDnum, isYes, isDone,
-    TYPE_NAMES, depType, lagOf, minStart, model, proposals, createsCycle, issues, summary, arrowPath
+    TYPE_NAMES, depType, lagOf, minStart, model, proposals, createsCycle, issues, summary, arrowPath,
+    isWeekend, weekendDays, leavesOf, shiftSeeds, scenarios, parseLooseDate, findTask, parseCommand
   };
   root.PlannerCore = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

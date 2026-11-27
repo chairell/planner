@@ -12,10 +12,35 @@ A personal, Planner Premium-style project planner. It runs as a static site on G
 - Gantt chart with dependency arrows, critical path in red, baseline bars, due-date markers and a today line.
 - A change log row every time a start, end or due date moves, with the reason.
 - A dated updates thread on every task.
+- **What-if scenarios.** When a date changes, the app compares the options side by side before saving anything (see below).
+- **Command bar** for quick schedule changes, and an **Ask Claude** button that opens Claude with the plan's details filled in.
 - "Check schedule" proposes pushing tasks later when a dependency is broken, and only applies the moves you approve.
 - An issues list that flags broken or circular dependencies, finishes past the due date, overdue work, slippage from baseline, missing dates or owners, unlinked tasks, milestones with nothing leading to them, and buckets with no review or sign-off step.
 
 Scheduling uses calendar days. Weekends are shaded in the day view but are not skipped.
+
+## Comparing scenarios
+
+Start a change in any of three ways:
+
+- Type it in the command bar and press **Compare**: `Creative +3`, `delay Key visual 2 days`, `Launch → Dec 14`, `Key visual ends Dec 5`, `Email setup takes 2 days`, `Launch 1 week later`. A summary task (like **Creative**) moves all its subtasks.
+- Drag a bar on the Gantt chart. On a phone, press and hold the bar first.
+- Change a start or end date in the task panel. If other tasks depend on it, the comparison opens instead of saving straight away. Your other edits are saved with whichever scenario you apply.
+
+The app shows up to four scenarios:
+
+| | Scenario | What happens |
+| --- | --- | --- |
+| A | Slide what follows | Every later task moves by the same amount and keeps its length. |
+| B | Push only what's needed | Later tasks move only as far as a dependency forces them. Spare time absorbs the rest. Hidden when it matches A. |
+| C | Hold the launch (or the finish date) | The next milestone stays put, and the tasks before it get shorter, in proportion, to make room. Shown greyed out with the earliest possible date when it can't be done. |
+| D | Move this task only | Nothing else moves. Broken links are listed. |
+
+Each card shows the milestone and finish dates, how many tasks move, how many get shorter, the change in weekend days, and any broken links. The chart below compares now (grey) with the scenario (colour). Nothing is written until you press **Apply**. Applying updates the tasks, moves due dates that were following end dates, and logs every date change with your reason and the scenario's name. Completed tasks never move.
+
+## Asking Claude from the app
+
+**✦ Ask Claude** opens Claude in a new tab with your request plus the plan name and ID, the spreadsheet ID, today's date and the task you have open. It asks Claude to compare scenarios and confirm with you before changing the sheet. The same text is copied to your clipboard in case your browser or the Claude app doesn't pick it up. Use it for anything the command bar can't read, like "what's at risk this week?". When you switch back, the app reloads the sheet.
 
 ## How access is protected
 
@@ -77,7 +102,8 @@ Claude can read and update the same Google Sheet through the Google Drive connec
 | --- | --- |
 | `index.html` | Page shell |
 | `config.js` | Client ID, spreadsheet ID, your name |
-| `core.js` | Dates, scheduling, critical path and the discrepancy checks (no browser code) |
+| `core.js` | Dates, scheduling, critical path, discrepancy checks, scenarios and the command parser (no browser code) |
 | `app.js` | Google sign-in, Sheets sync and all the views |
 | `styles.css` | Styling |
 | `tests/core.test.js` | Tests for the scheduling logic: `node tests/core.test.js` |
+| `tests/scenario.test.js` | Tests for scenarios and commands, using the Christmas campaign: `node tests/scenario.test.js` |

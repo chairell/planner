@@ -21,7 +21,8 @@
   const S = {
     rows: {}, headers: {}, sheetIds: {}, loadedAt: 0,
     planId: null, view: 'grid', zoom: 'week', boardBy: 'Status', collapsed: new Set(), newParent: '',
-    hideDone: false, showArchived: false, panelTask: null, m: null
+    hideDone: false, showArchived: false, panelTask: null, m: null,
+    cmd: '', cmdMsg: '', gpx: 12
   };
 
   // ---------- small helpers ----------
@@ -391,6 +392,12 @@
         <div class="metric"><span>On critical path</span><b>${sm.critical}</b></div>
         <div class="metric${late ? ' bad' : ''}"><span>Forecast finish</span><b>${esc(fmtN(sm.finish))}</b>${targetEnd != null ? `<small>Target ${esc(fmtN(targetEnd))}</small>` : ''}</div>
       </div>
+      <form class="cmd" id="cmd-form" autocomplete="off">
+        <input id="cmd" name="cmd" value="${esc(S.cmd)}" placeholder="What changed? e.g. Creative +3 · Launch → Dec 14 · Key visual ends Dec 5" enterkeyhint="go" aria-label="Schedule change or question">
+        <button class="btn primary" value="preview" title="Compare scenarios for this change">Compare</button>
+        <button class="btn" value="claude" title="Open Claude with this request and the plan's details">✦ Ask Claude</button>
+      </form>
+      ${S.cmdMsg ? `<div class="cmd-msg">${S.cmdMsg}</div>` : ''}
       <nav class="tabs">${tabs}</nav>
       <section class="view">${body}</section>
     </div>
@@ -474,6 +481,7 @@
     if (!rows.length) return `<div class="empty"><p>No tasks yet.</p><button class="btn primary" data-action="new-task">Add the first task</button></div>`;
     const RH = 34, HEAD = 46;
     const px = { day: 30, week: 12, month: 4 }[S.zoom];
+    S.gpx = px;
     let min = Infinity, max = -Infinity;
     for (const { t } of rows) {
       const x = m.eff.get(t['Task ID']);
@@ -559,7 +567,9 @@
       // Link handles: drag from one of these dots to another bar to add a dependency.
       if (!m.children.has(id)) {
         for (const [side, hx] of [['start', hs], ['end', he]]) {
-          bars += `<g class="g-handle" data-handle="${side}" data-id="${esc(id)}"><circle cx="${hx}" cy="${cy}" r="13" class="g-hhit"/><circle cx="${hx}" cy="${cy}" r="4.5" class="g-hdot"/><title>Drag to another task to link from its ${side}</title></g>`;
+          // The touch target sits outside the bar so the bar itself stays draggable.
+          const hx0 = side === 'start' ? hx - 18 : hx - 3;
+          bars += `<g class="g-handle" data-handle="${side}" data-id="${esc(id)}"><rect x="${hx0}" y="${cy - 13}" width="21" height="26" class="g-hhit"/><circle cx="${hx}" cy="${cy}" r="4.5" class="g-hdot"/><title>Drag to another task to link from its ${side}</title></g>`;
         }
       }
     });
@@ -568,7 +578,7 @@
 
     return `<div class="toolbar"><span class="muted">Zoom</span>
         ${['day', 'week', 'month'].map(z => `<button class="btn sm${S.zoom === z ? ' on' : ''}" data-action="zoom" data-zoom="${z}">${z[0].toUpperCase() + z.slice(1)}</button>`).join('')}
-        <span class="muted small hint">Drag from a dot on one bar onto another bar to link them. Tap an arrow to edit or remove it.</span>
+        <span class="muted small hint">Drag a bar to move it and compare scenarios (on a phone, press and hold first). Drag from a dot onto another bar to link them. Tap an arrow to edit or remove it.</span>
         <span class="legend"><i class="lg-bar"></i>Task <i class="lg-crit"></i>Critical path <i class="lg-base"></i>Baseline <i class="lg-due"></i>Due date <i class="lg-today"></i>Today</span></div>
       <div class="gantt"><div class="g-left"><div class="g-lhead" style="height:${HEAD}px">Task</div>${left}</div>
         <svg class="g-chart" id="g-svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">
@@ -742,6 +752,20 @@
     t['Last updated'] = C.nowStamp();
     if (fd.get('rebaseline') || (!t['Baseline start'] && !t['Baseline end'])) { t['Baseline start'] = t['Start date']; t['Baseline end'] = t['End date']; }
 
+    // Moving a task that others depend on: compare scenarios before saving.
+    if (!isNew && s != null && e != null && S.m && !S.m.children.has(old['Task ID']) && (S.m.succ.get(old['Task ID']) || []).length) {
+      const x = S.m.eff.get(old['Task ID']);
+      const effE = t.Milestone === 'Yes' ? s : e;
+      if (x.s !== s || x.e !== effE) {
+        const nm = t['Task name'];
+        const label = x.s != null && s - x.s === effE - x.e ? `${nm} ${signed(s - x.s)} day${Math.abs(s - x.s) === 1 ? '' : 's'}` : `${nm}: ${range(s, effE)}`;
+        scenarioDialog(new Map([[old['Task ID'], { s, e: effE }]]), label, {
+          base: t, reason: get('reason'),
+          extra: newPerson ? () => appendRows('People', [newPerson]) : null
+        });
+        return;
+      }
+    }
     const logs = [];
     if (!isNew) {
       for (const fld of ['Start date', 'End date', 'Due date']) {
@@ -834,6 +858,198 @@
         }
         await save(async () => { await updateRows('Tasks', upd); await appendRows('Change log', logs); }, `Moved ${upd.length} task${upd.length > 1 ? 's' : ''}`);
       });
+  }
+
+  // ---------- what-if scenarios ----------
+  const signed = n => (n > 0 ? `+${n}` : n < 0 ? `−${-n}` : '±0');
+  const dayWord = n => `${Math.abs(n)} day${Math.abs(n) === 1 ? '' : 's'}`;
+  const isoToNice = t => String(t).replace(/\d{4}-\d{2}-\d{2}/g, fmtDate);
+  const range = (s, e) => (s === e ? fmtN(s) : `${fmtN(s)} → ${fmtN(e)}`);
+
+  // Small before/after Gantt for one scenario: grey ghost = now, colour = scenario.
+  function scenarioPreview(sc) {
+    const rows = sc.moves.slice(0, 40);
+    if (sc.milestone && !rows.some(r => r.task === sc.milestone.task)) {
+      const x = sc.milestone;
+      rows.push({ task: x.task, oldS: x.old, oldE: x.old, newS: x.new, newE: x.new, oldDur: 1, newDur: 1, held: true });
+    }
+    if (!rows.length) return '<p class="muted small">No dates change.</p>';
+    let min = Infinity, max = -Infinity;
+    for (const r of rows) for (const v of [r.oldS, r.oldE, r.newS, r.newE]) if (v != null) { min = Math.min(min, v); max = Math.max(max, v); }
+    min -= 1; max += 1;
+    const avail = (($('#dlg') || {}).clientWidth || 640) - 64;
+    const W = Math.max(300, Math.min(600, avail)), LW = W < 420 ? 112 : 150, RH = 22, HEAD = 22;
+    const px = Math.max(4, Math.min(26, (W - LW) / (max - min + 1)));
+    const X = n => LW + (n - min) * px;
+    const H = HEAD + rows.length * RH + 4;
+    let g = '';
+    for (let n = min; n <= max; n++) {
+      const d = new Date(n * DAYMS);
+      if (C.isWeekend(n) && px >= 8) g += `<rect x="${X(n)}" y="${HEAD}" width="${px}" height="${H - HEAD}" class="sv-wk"/>`;
+      const firstMon = min + ((8 - new Date(min * DAYMS).getUTCDay()) % 7);
+      if (d.getUTCDay() === 1 || (n === min + 1 && (firstMon - n) * px > 56)) g += `<text x="${X(n) + 2}" y="14" class="sv-d">${esc(fmtN(n))}</text><line x1="${X(n)}" y1="${HEAD - 4}" x2="${X(n)}" y2="${H}" class="sv-l"/>`;
+    }
+    const today = C.dnum(C.todayISO());
+    if (today > min && today < max) g += `<line x1="${X(today) + px / 2}" y1="${HEAD}" x2="${X(today) + px / 2}" y2="${H}" class="g-today"/>`;
+    const bad = new Set(sc.conflicts.map(c => c.succ['Task ID']));
+    rows.forEach((r, i) => {
+      const y = HEAD + i * RH;
+      const nm = String(r.task['Task name'] || '');
+      const cap = LW < 150 ? 16 : 22;
+      g += `<text x="4" y="${y + 15}" class="sv-n">${esc(nm.length > cap ? nm.slice(0, cap - 1) + '…' : nm)}</text>`;
+      const ms = C.isYes(r.task.Milestone);
+      const cls = bad.has(r.task['Task ID']) ? 'bad' : r.seed ? 'seed' : r.newDur < r.oldDur ? 'short' : r.held ? 'held' : '';
+      if (ms) {
+        const dia = (n, c) => { const cx = X(n) + px / 2, cy = y + RH / 2; return `<path d="M${cx},${cy - 6}L${cx + 6},${cy}L${cx},${cy + 6}L${cx - 6},${cy}Z" class="${c}"/>`; };
+        if (r.oldS !== r.newS) g += dia(r.oldS, 'sv-old');
+        g += dia(r.newS, `sv-ms ${cls}`);
+      } else {
+        if (r.oldS != null) g += `<rect x="${X(r.oldS)}" y="${y + 5}" width="${(r.oldE - r.oldS + 1) * px}" height="12" rx="3" class="sv-old"/>`;
+        if (r.newS != null) g += `<rect x="${X(r.newS)}" y="${y + 7}" width="${(r.newE - r.newS + 1) * px}" height="8" rx="3" class="sv-new ${cls}"><title>${esc(nm)}: ${esc(range(r.newS, r.newE))}</title></rect>`;
+      }
+    });
+    const more = sc.moves.length > 40 ? `<p class="muted small">Showing 40 of ${sc.moves.length} tasks.</p>` : '';
+    return `<svg class="sv" viewBox="0 0 ${W} ${H}" width="100%" preserveAspectRatio="xMinYMin meet">${g}</svg>
+      <div class="sv-key"><span><i class="k-old"></i>Now</span><span><i class="k-new"></i>Scenario</span><span><i class="k-seed"></i>Your change</span><span><i class="k-short"></i>Shortened</span><span><i class="k-bad"></i>Broken link</span></div>${more}`;
+  }
+
+  function scenarioDetails(sc) {
+    const conf = sc.conflicts.length ? `<div class="sc-warn"><b>${sc.conflicts.length} broken link${sc.conflicts.length > 1 ? 's' : ''}</b><ul>${sc.conflicts.map(c =>
+      `<li>“${esc(c.succ['Task name'])}” would start ${dayWord(c.over)} before “${esc(c.pred['Task name'])}” allows (earliest ${esc(fmtN(c.earliest))})</li>`).join('')}</ul></div>` : '';
+    const rows = sc.moves.map(x => `<tr${x.seed ? ' class="seed"' : ''}><td>${esc(x.task['Task name'])}</td><td>${esc(range(x.oldS, x.oldE))}</td><td><b>${esc(range(x.newS, x.newE))}</b></td>
+      <td>${x.newS !== x.oldS ? signed(x.newS - x.oldS) + 'd' : ''}${x.newDur !== x.oldDur ? ` <span class="warn">${x.oldDur}→${x.newDur} days</span>` : ''}</td></tr>`).join('');
+    return `${conf}<details class="sc-list"><summary>All ${sc.moves.length} date change${sc.moves.length === 1 ? '' : 's'}</summary>
+      <table class="grid"><thead><tr><th>Task</th><th>Now</th><th>Scenario</th><th>Change</th></tr></thead><tbody>${rows}</tbody></table></details>`;
+  }
+
+  function scenarioCard(sc, i, on) {
+    const L = 'ABCD'[i];
+    const ms = sc.milestone;
+    const md = ms ? ms.new - ms.old : 0;
+    const fd = sc.finish.old != null && sc.finish.new != null ? sc.finish.new - sc.finish.old : 0;
+    const stat = (k, v, cls) => `<div class="${cls || ''}"><dt>${k}</dt><dd>${v}</dd></div>`;
+    return `<label class="sc-card${on ? ' on' : ''}${sc.feasible ? '' : ' off'}">
+      <input type="radio" name="sc" value="${i}"${on ? ' checked' : ''}${sc.feasible ? '' : ' disabled'}>
+      <div class="sc-title"><span class="sc-letter">${L}</span>${esc(sc.title)}</div>
+      <div class="sc-desc">${esc(isoToNice(sc.desc))}</div>
+      <dl class="sc-stats">
+        ${ms ? stat(esc(ms.task['Task name']), `${esc(fmtN(ms.new))}${md ? ` <span class="${md > 0 ? 'bad' : 'good'}">${signed(md)}d</span>` : ' <span class="good">no change</span>'}`) : ''}
+        ${stat('Finish', `${esc(fmtN(sc.finish.new))}${fd ? ` <span class="${fd > 0 ? 'bad' : 'good'}">${signed(fd)}d</span>` : ''}`)}
+        ${stat('Tasks moved', sc.moves.length)}
+        ${stat('Shortened', sc.shortened, sc.shortened ? 'warn' : '')}
+        ${stat('Weekend days', signed(sc.weekendDelta), sc.weekendDelta > 0 ? 'warn' : '')}
+        ${stat('Broken links', sc.conflicts.length, sc.conflicts.length ? 'bad' : '')}
+      </dl>
+      ${sc.note ? `<div class="sc-note">${esc(isoToNice(sc.note))}</div>` : ''}
+    </label>`;
+  }
+
+  /* Compare ways to absorb a change and apply the one you confirm.
+     opts.base: the full task row from the task form (other edits ride along).
+     opts.extra: more writes to make when applying (e.g. a new person). */
+  function scenarioDialog(seeds, label, opts = {}) {
+    const m = S.m;
+    label = isoToNice(label);
+    const list = C.scenarios(m, seeds);
+    let sel = Math.max(0, list.findIndex(s => s.feasible && !s.conflicts.length));
+    const applyLabel = sc => {
+      const ms = sc.milestone;
+      const bits = [];
+      if (ms && ms.new !== ms.old) bits.push(`${ms.task['Task name']} ${fmtN(ms.old)} → ${fmtN(ms.new)}`);
+      bits.push(`${sc.moves.length} task${sc.moves.length === 1 ? '' : 's'}`);
+      return `Apply ${'ABCD'[list.indexOf(sc)]}: ${bits.join(', ')}`;
+    };
+    openDialog(`<form class="dlg wide scen"><h2>Compare scenarios</h2>
+      <p class="muted">Change: <b>${esc(label)}</b>. Nothing is saved until you apply one.</p>
+      <div class="sc-cards">${list.map((sc, i) => scenarioCard(sc, i, i === sel)).join('')}</div>
+      <div id="sc-preview" class="sc-preview"></div>
+      <label class="fld"><span>Reason for the change log</span><input name="reason" value="${esc(opts.reason || label)}"></label>
+      <div class="dlg-actions"><button type="button" class="btn" data-action="ask-claude" data-text="${esc(label)}" style="margin-right:auto">✦ Ask Claude</button>
+        <button class="btn" value="cancel" formnovalidate>Cancel</button><button class="btn primary" id="sc-apply" value="apply"></button></div></form>`,
+      async fd => {
+        const sc = list[Number(fd.get('sc'))];
+        if (!sc || !sc.feasible) return false;
+        if (sc.conflicts.length && !confirm(`Scenario ${'ABCD'[list.indexOf(sc)]} leaves ${sc.conflicts.length} broken dependency link${sc.conflicts.length > 1 ? 's' : ''}. Apply it anyway?`)) return false;
+        const reason = String(fd.get('reason') || '').trim() || label;
+        await applyScenario(sc, `${reason} (scenario: ${sc.title})`, opts);
+      });
+    const dlg = $('#dlg');
+    const show = () => {
+      const sc = list[sel];
+      $$('.sc-card', dlg).forEach((c, i) => c.classList.toggle('on', i === sel));
+      $('#sc-preview', dlg).innerHTML = scenarioPreview(sc) + scenarioDetails(sc);
+      $('#sc-apply', dlg).textContent = applyLabel(sc);
+    };
+    dlg.querySelector('form').addEventListener('change', e => { if (e.target.name === 'sc') { sel = Number(e.target.value); show(); } });
+    show();
+  }
+
+  async function applyScenario(sc, reason, opts = {}) {
+    const base = opts.base || null;
+    const upd = [], logs = [];
+    for (const x of sc.moves) {
+      const id = x.task['Task ID'];
+      const old = task(id);
+      if (!old) continue;
+      const isBase = base && base['Task ID'] === id;
+      const t = Object.assign({}, isBase ? base : old);
+      const ns = C.fromDnum(x.newS), ne = C.fromDnum(x.newE);
+      // The due date follows the end date when it was matching it.
+      if (!isBase && old['Due date'] && old['Due date'] === old['End date']) t['Due date'] = C.isYes(t.Milestone) ? ns : ne;
+      t['Start date'] = ns;
+      t['End date'] = C.isYes(t.Milestone) ? ns : ne;
+      t['Duration (days)'] = C.dnum(t['End date']) - x.newS + 1;
+      t['Last updated'] = C.nowStamp();
+      for (const f of ['Start date', 'End date', 'Due date']) if ((old[f] || '') !== (t[f] || '')) logs.push(changeRow(t, f, old[f], t[f], reason));
+      upd.push(t);
+    }
+    if (base && !upd.some(t => t['Task ID'] === base['Task ID'])) upd.push(base);
+    S.freshPanel = true;
+    const ok = await save(async () => {
+      await updateRows('Tasks', upd);
+      await appendRows('Change log', logs);
+      if (opts.extra) await opts.extra();
+    }, `Applied: ${sc.title} · ${upd.length} task${upd.length === 1 ? '' : 's'} updated`);
+    if (ok) { S.cmd = ''; S.cmdMsg = ''; render(); }
+    return ok;
+  }
+
+  function runCommand(text) {
+    S.cmd = text;
+    const r = C.parseCommand(S.m, text);
+    if (r.error) {
+      const picks = (r.candidates || []).map(t => `<button type="button" class="btn sm" data-action="cmd-pick" data-q="${esc(r.query)}" data-name="${esc(t['Task name'])}">${esc(t['Task name'])}</button>`).join('');
+      S.cmdMsg = `<span>${esc(r.error)}</span>${picks ? `<span class="cmd-picks">${picks}</span>` : ''}
+        <span class="cmd-alt">${picks ? '' : '<span class="muted">Try “Creative +3”, “Launch → Dec 14” or “Key visual ends Dec 5”. Or</span>'}
+        <button type="button" class="btn sm" data-action="ask-claude" data-text="${esc(text)}">✦ Ask Claude</button></span>`;
+      render();
+      return;
+    }
+    S.cmdMsg = '';
+    render();
+    scenarioDialog(r.seeds, r.label);
+  }
+
+  // Hand a request to Claude with the plan's details filled in. Claude reads and
+  // updates the sheet through its Google Sheets connection; the app reloads when
+  // you come back.
+  function askClaude(text) {
+    const p = plan();
+    const t = S.panelTask && S.panelTask !== 'new' ? task(S.panelTask) : null;
+    const lines = [];
+    lines.push(`In my Planner app (Google Sheet "Planner App Data", ID ${CFG.SPREADSHEET_ID})${p ? `, plan "${p['Plan name']}" (Plan ID ${p['Plan ID']})` : ''}.`);
+    lines.push(`Today is ${C.todayISO()}.`);
+    if (t) lines.push(`I have the task "${t['Task name']}" (${t['Task ID']}) open: ${t['Start date'] || '?'} to ${t['End date'] || '?'}.`);
+    lines.push('', text ? text : '[Type your request here]', '');
+    lines.push('If this changes dates, compare the options (slide what follows, push only what\'s needed, hold the launch, move only this task) with the effect on the launch and finish dates, and ask me which to apply before changing the sheet. Log every date change in the Change log tab with the reason.');
+    const prompt = lines.join('\n');
+    const w = window.open('https://claude.ai/new?q=' + encodeURIComponent(prompt), '_blank');
+    if (w) { try { w.opener = null; } catch (_) { /* ignore */ } }
+    const done = copied => toast(!w
+      ? (copied ? 'Your browser blocked the new tab. The request is on your clipboard: open Claude and paste it.' : 'Your browser blocked the new tab. Allow pop-ups for this site.')
+      : 'Opened Claude with your request. It’s also on your clipboard if you need to paste it.', !w && !copied);
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(prompt).then(() => done(true), () => done(false));
+    else done(false);
   }
 
   function peopleDialog() {
@@ -971,6 +1187,62 @@
   // Ignore the click that follows a drag.
   document.addEventListener('click', e => { if (Date.now() - suppressClick < 300) { e.stopPropagation(); e.preventDefault(); } }, true);
 
+  // ---------- Gantt drag-to-move (opens the scenario comparison) ----------
+  // Mouse: drag a bar sideways. Touch: press and hold a bar, then drag.
+  let mover = null;
+  const endMove = (e, cancel) => {
+    if (!mover) return;
+    const M = mover; mover = null;
+    clearTimeout(M.timer);
+    if (M.label) M.label.remove();
+    M.el.removeAttribute('transform');
+    M.el.classList.remove('g-dragging');
+    if (!M.active) return;
+    suppressClick = Date.now();
+    if (cancel || !M.delta) return;
+    const t = task(M.id), x = S.m.eff.get(M.id);
+    if (!t || x.s == null) return;
+    scenarioDialog(new Map([[M.id, { s: x.s + M.delta, e: x.e + M.delta }]]), `${t['Task name']} ${signed(M.delta)} day${Math.abs(M.delta) === 1 ? '' : 's'}`);
+  };
+  document.addEventListener('pointerdown', e => {
+    if (link || mover || e.button > 0 || !e.target.closest) return;
+    if (e.target.closest('.g-handle')) return;
+    const el = e.target.closest('#g-svg [data-link]');
+    if (!el) return;
+    const id = el.dataset.link, t = task(id);
+    if (!t || C.isDone(t) || S.m.eff.get(id).s == null) return;
+    mover = { id, el, x0: e.clientX, y0: e.clientY, active: false, delta: 0, touch: e.pointerType === 'touch', timer: null, label: null };
+    if (mover.touch) {
+      const M = mover;
+      M.timer = setTimeout(() => { if (mover === M && !M.active) { M.active = true; el.classList.add('g-dragging'); if (navigator.vibrate) navigator.vibrate(10); } }, 380);
+    }
+  });
+  document.addEventListener('pointermove', e => {
+    if (!mover) return;
+    const M = mover;
+    const dx = e.clientX - M.x0, dy = e.clientY - M.y0;
+    if (!M.active) {
+      if (M.touch) { if (Math.hypot(dx, dy) > 8) { clearTimeout(M.timer); mover = null; } return; }
+      if (Math.abs(dx) < 6) return;
+      M.active = true; M.el.classList.add('g-dragging');
+    }
+    e.preventDefault();
+    const delta = Math.round(dx / S.gpx);
+    if (delta === M.delta && M.label) return;
+    M.delta = delta;
+    M.el.setAttribute('transform', `translate(${delta * S.gpx},0)`);
+    const x = S.m.eff.get(M.id);
+    const bb = M.el.getBBox();
+    if (!M.label) { M.label = document.createElementNS('http://www.w3.org/2000/svg', 'text'); M.label.setAttribute('class', 'g-movelabel'); $('#g-svg').appendChild(M.label); }
+    M.label.setAttribute('x', bb.x + bb.width + delta * S.gpx + 8);
+    M.label.setAttribute('y', bb.y - 2);
+    M.label.textContent = delta ? `${signed(delta)}d · ${range(x.s + delta, x.e + delta)}` : 'No change';
+  }, { passive: false });
+  document.addEventListener('pointerup', e => endMove(e, false));
+  document.addEventListener('pointercancel', e => endMove(e, true));
+  document.addEventListener('touchmove', e => { if (mover && mover.active) e.preventDefault(); }, { passive: false });
+  document.addEventListener('contextmenu', e => { if (e.target.closest && e.target.closest('#g-svg [data-link]')) e.preventDefault(); });
+
   // ---------- events ----------
   document.addEventListener('click', async e => {
     const el = e.target.closest('[data-action]');
@@ -979,8 +1251,15 @@
     const id = el.dataset.id;
     if (el.dataset.closedlg && $('#dlg').open) $('#dlg').close();
     switch (a) {
-      case 'home': S.planId = null; closePanel(); render(); break;
-      case 'open-plan': S.planId = id; S.view = 'grid'; render(); break;
+      case 'home': S.planId = null; S.cmd = ''; S.cmdMsg = ''; closePanel(); render(); break;
+      case 'open-plan': S.planId = id; S.view = 'grid'; S.cmd = ''; S.cmdMsg = ''; render(); break;
+      case 'ask-claude': askClaude(el.dataset.text != null ? el.dataset.text : (($('#cmd') || {}).value || '').trim()); break;
+      case 'cmd-pick': {
+        const q = el.dataset.q, name = el.dataset.name;
+        const i = S.cmd.toLowerCase().indexOf(q.toLowerCase());
+        runCommand(i >= 0 ? S.cmd.slice(0, i) + name + S.cmd.slice(i + q.length) : S.cmd);
+        break;
+      }
       case 'view': S.view = el.dataset.view; render(); break;
       case 'zoom': S.zoom = el.dataset.zoom; render(); break;
       case 'new-plan': planDialog(null); break;
@@ -1068,7 +1347,19 @@
     }
   });
 
+  // Command bar: Compare runs the change locally, Ask Claude hands it over.
+  document.addEventListener('submit', e => {
+    if (e.target.id !== 'cmd-form') return;
+    e.preventDefault();
+    const text = $('#cmd').value.trim();
+    S.cmd = text;
+    if (e.submitter && e.submitter.value === 'claude') { askClaude(text); return; }
+    if (!text) { $('#cmd').focus(); return; }
+    runCommand(text);
+  });
+
   document.addEventListener('input', e => {
+    if (e.target.id === 'cmd') { S.cmd = e.target.value; return; }
     if (e.target.dataset.input !== 'search') return;
     const q = e.target.value.trim().toLowerCase();
     $$('table.grid tbody tr').forEach(tr => { tr.hidden = q && !tr.dataset.name.includes(q); });
