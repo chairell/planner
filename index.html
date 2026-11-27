@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <title>Planner</title>
+  <link rel="stylesheet" href="styles.css">
+  <script src="config.js"></script>
+  <script src="core.js"></script>
+  <script src="https://accounts.google.com/gsi/client" async defer onload="window.__gisLoaded && window.__gisLoaded()"></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <div id="signin" class="signin">
+    <div class="signin-card">
+      <div class="logo">▦</div>
+      <h1>Planner</h1>
+      <p id="signin-msg">Sign in with Google to open your plans.</p>
+      <button id="signin-btn" class="btn primary" disabled>Sign in with Google</button>
+      <p class="muted small">Your plans live in your own Google Sheet. Nothing is stored on this site.</p>
+    </div>
+  </div>
+
+  <div id="app" hidden>
+    <header class="topbar">
+      <button class="brand" data-action="home">▦ Planner</button>
+      <div id="crumb" class="crumb"></div>
+      <div class="spacer"></div>
+      <span id="status" class="status"></span>
+      <button class="btn ghost" data-action="people">People</button>
+      <button class="btn ghost" data-action="refresh" title="Reload from Google Sheets">↻ Refresh</button>
+      <button class="btn ghost" data-action="signout">Sign out</button>
+    </header>
+    <main id="main"></main>
+  </div>
+
+  <aside id="panel" class="panel" hidden></aside>
+  <dialog id="dlg"></dialog>
+  <div id="toast" class="toast" hidden></div>
+</body>
+</html>

@@ -1,0 +1,842 @@
+/* Planner app: Google sign-in, Google Sheets sync and the views. */
+(() => {
+  'use strict';
+
+  const C = window.PlannerCore;
+  const CFG = window.PLANNER_CONFIG || {};
+  const SCOPE = 'https://www.googleapis.com/auth/spreadsheets';
+  const BASE = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(CFG.SPREADSHEET_ID || '')}`;
+  const TABS = ['Plans', 'Tasks', 'Dependencies', 'Change log', 'Comments', 'People'];
+  const ID_FIELD = { Plans: 'Plan ID', Tasks: 'Task ID', Dependencies: 'Dependency ID', 'Change log': 'Change ID', Comments: 'Comment ID', People: 'Person ID' };
+  const PREFIX = { Plans: 'P', Tasks: 'T', Dependencies: 'D', 'Change log': 'CH', Comments: 'CM', People: 'U' };
+  const DATE_FIELDS = new Set(['Start date', 'End date', 'Due date', 'Baseline start', 'Baseline end', 'Date created']);
+  const DATETIME_FIELDS = new Set(['Changed at', 'Date and time', 'Last updated']);
+  const NUM_FIELDS = new Set(['% complete', 'Effort (hours)', 'Lag (days)', 'Duration (days)']);
+  const STATUSES = ['Not started', 'In progress', 'Blocked', 'Completed'];
+  const PRIORITIES = ['Urgent', 'Important', 'Medium', 'Low'];
+  const PLAN_STATUSES = ['Active', 'On hold', 'Completed', 'Archived'];
+  const ME = CFG.OWNER_NAME || 'Winston';
+  const DAYMS = C.DAY;
+
+  const S = {
+    rows: {}, headers: {}, sheetIds: {}, loadedAt: 0,
+    planId: null, view: 'grid', zoom: 'week', boardBy: 'Status',
+    hideDone: false, showArchived: false, panelTask: null, m: null
+  };
+
+  // ---------- small helpers ----------
+  const $ = (s, r = document) => r.querySelector(s);
+  const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+  const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const opt = (v, cur, label) => `<option value="${esc(v)}"${String(v) === String(cur ?? '') ? ' selected' : ''}>${esc(label ?? v)}</option>`;
+  const slug = s => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '-');
+  const colLetter = i => { let s = ''; i++; while (i > 0) { const r = (i - 1) % 26; s = String.fromCharCode(65 + r) + s; i = Math.floor((i - 1) / 26); } return s; };
+  const newId = tab => `${PREFIX[tab]}-${Date.now().toString(36).toUpperCase()}${Math.random().toString(36).slice(2, 5).toUpperCase()}`;
+
+  function fmtDate(iso) {
+    const n = C.dnum(iso);
+    if (n == null) return iso || '—';
+    const d = new Date(n * DAYMS);
+    const o = { timeZone: 'UTC', day: 'numeric', month: 'short' };
+    if (d.getUTCFullYear() !== new Date().getFullYear()) o.year = 'numeric';
+    return d.toLocaleDateString('en-PH', o);
+  }
+  const fmtN = n => (n == null ? '—' : fmtDate(C.fromDnum(n)));
+
+  function setStatus(t) { $('#status').textContent = t || ''; }
+  let toastTimer;
+  function toast(msg, bad) {
+    const el = $('#toast');
+    el.textContent = msg;
+    el.className = 'toast' + (bad ? ' bad' : '');
+    el.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { el.hidden = true; }, bad ? 7000 : 3500);
+  }
+
+  // ---------- Google sign-in ----------
+  let token = null, tokenExp = 0, tokenClient = null, pending = null;
+
+  function setSigninMsg(t) { $('#signin-msg').textContent = t; }
+  function showSignin(msg) {
+    $('#signin').hidden = false;
+    $('#app').hidden = true;
+    $('#panel').hidden = true;
+    if (msg) setSigninMsg(msg);
+  }
+
+  function gisReady() {
+    if (!CFG.CLIENT_ID || CFG.CLIENT_ID.startsWith('YOUR_')) {
+      setSigninMsg('Add your Google OAuth client ID to config.js first. The README explains how.');
+      return;
+    }
+    if (!CFG.SPREADSHEET_ID) { setSigninMsg('Add your spreadsheet ID to config.js.'); return; }
+    tokenClient = google.accounts.oauth2.initTokenClient({
+      client_id: CFG.CLIENT_ID,
+      scope: SCOPE,
+      callback: r => {
+        const p = pending; pending = null;
+        if (r.error) { if (p) p.rej(new Error(r.error_description || r.error)); return; }
+        token = r.access_token;
+        tokenExp = Date.now() + (Number(r.expires_in || 3600) - 120) * 1000;
+        if (p) p.res(token);
+      },
+      error_callback: e => {
+        const p = pending; pending = null;
+        if (p) p.rej(new Error(e && e.type === 'popup_closed' ? 'Sign-in window was closed.' : (e && (e.message || e.type)) || 'Sign-in failed.'));
+      }
+    });
+    $('#signin-btn').disabled = false;
+  }
+  function requestToken() {
+    return new Promise((res, rej) => { pending = { res, rej }; tokenClient.requestAccessToken({ prompt: '' }); });
+  }
+  function ensureToken() {
+    if (token && Date.now() < tokenExp) return token;
+    token = null;
+    showSignin('Your session has expired. Sign in again to continue.');
+    throw new Error('Session expired');
+  }
+
+  async function api(url, opts = {}) {
+    const t = ensureToken();
+    const r = await fetch(url, Object.assign({}, opts, {
+      headers: Object.assign({ Authorization: 'Bearer ' + t, 'Content-Type': 'application/json' }, opts.headers || {})
+    }));
+    if (r.status === 401) { token = null; showSignin('Your session has expired. Sign in again to continue.'); throw new Error('Session expired'); }
+    if (!r.ok) {
+      let msg = r.statusText;
+      try { const j = await r.json(); msg = (j.error && j.error.message) || msg; } catch (_) { /* ignore */ }
+      if (r.status === 403 || r.status === 404) msg = `Can't open the planner sheet with this Google account. (${msg})`;
+      throw new Error(msg);
+    }
+    return r.status === 204 ? {} : r.json();
+  }
+
+  // ---------- Sheets data layer ----------
+  function fromCell(h, v) {
+    if (DATE_FIELDS.has(h)) return C.parseDate(v);
+    if (DATETIME_FIELDS.has(h)) return C.parseDateTime(v);
+    if (NUM_FIELDS.has(h)) return v === '' || v == null ? '' : (isFinite(+v) ? +v : String(v));
+    if (v == null) return '';
+    if (typeof v === 'boolean') return v ? 'Yes' : 'No';
+    return String(v);
+  }
+  function toCell(h, v) {
+    if (v == null) return '';
+    if (NUM_FIELDS.has(h) && v !== '' && isFinite(+v)) return +v;
+    return v;
+  }
+  const rowValues = (tab, o) => S.headers[tab].map(h => toCell(h, o[h]));
+
+  async function loadAll() {
+    setStatus('Loading…');
+    const meta = await api(`${BASE}?fields=sheets.properties(sheetId,title)`);
+    S.sheetIds = {};
+    for (const s of meta.sheets || []) S.sheetIds[s.properties.title] = s.properties.sheetId;
+    const missing = TABS.filter(t => !(t in S.sheetIds));
+    if (missing.length) throw new Error(`The sheet is missing these tabs: ${missing.join(', ')}`);
+    const q = TABS.map(t => 'ranges=' + encodeURIComponent(`'${t}'!A1:Z`)).join('&');
+    const res = await api(`${BASE}/values:batchGet?${q}&valueRenderOption=UNFORMATTED_VALUE&dateTimeRenderOption=SERIAL_NUMBER`);
+    const fixes = {};
+    res.valueRanges.forEach((vr, i) => {
+      const tab = TABS[i];
+      const vals = vr.values || [];
+      const hdr = (vals[0] || []).map(h => String(h ?? '').trim());
+      const idf = ID_FIELD[tab];
+      if (!hdr.includes(idf)) throw new Error(`The ${tab} tab has no "${idf}" column.`);
+      S.headers[tab] = hdr;
+      const list = [];
+      for (let r = 1; r < vals.length; r++) {
+        const row = vals[r] || [];
+        if (row.every(v => v === '' || v == null)) continue;
+        const o = { _row: r + 1 };
+        hdr.forEach((h, c) => { if (h) o[h] = fromCell(h, row[c]); });
+        if (!o[idf]) { o[idf] = newId(tab); (fixes[tab] = fixes[tab] || []).push(o); }
+        list.push(o);
+      }
+      S.rows[tab] = list;
+    });
+    // Rows added by hand without an ID get one written back.
+    for (const [tab, objs] of Object.entries(fixes)) {
+      const col = colLetter(S.headers[tab].indexOf(ID_FIELD[tab]));
+      await api(`${BASE}/values:batchUpdate`, {
+        method: 'POST',
+        body: JSON.stringify({ valueInputOption: 'RAW', data: objs.map(o => ({ range: `'${tab}'!${col}${o._row}`, values: [[o[ID_FIELD[tab]]]] })) })
+      });
+    }
+    S.loadedAt = Date.now();
+    setStatus('Synced ' + new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }));
+  }
+
+  async function appendRows(tab, objs) {
+    if (!objs.length) return;
+    const values = objs.map(o => rowValues(tab, o));
+    await api(`${BASE}/values/${encodeURIComponent(`'${tab}'!A1`)}:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`, {
+      method: 'POST', body: JSON.stringify({ values })
+    });
+  }
+
+  // Make sure each object still points at its own row (the sheet may have changed).
+  async function verifyRows(tab, objs) {
+    const idf = ID_FIELD[tab];
+    const col = colLetter(S.headers[tab].indexOf(idf));
+    const q = objs.map(o => 'ranges=' + encodeURIComponent(`'${tab}'!${col}${o._row}`)).join('&');
+    const r = await api(`${BASE}/values:batchGet?${q}`);
+    const bad = (r.valueRanges || []).some((vr, i) => String((vr.values && vr.values[0] && vr.values[0][0]) ?? '') !== String(objs[i][idf]));
+    if (!bad) return;
+    const ids = objs.map(o => o[idf]);
+    await loadAll();
+    ids.forEach((id, i) => {
+      const fresh = S.rows[tab].find(x => x[idf] === id);
+      if (!fresh) throw new Error('That row was removed in the sheet. Refresh and try again.');
+      objs[i]._row = fresh._row;
+    });
+  }
+
+  async function updateRows(tab, objs) {
+    if (!objs.length) return;
+    await verifyRows(tab, objs);
+    await api(`${BASE}/values:batchUpdate`, {
+      method: 'POST',
+      body: JSON.stringify({ valueInputOption: 'RAW', data: objs.map(o => ({ range: `'${tab}'!A${o._row}`, values: [rowValues(tab, o)] })) })
+    });
+  }
+
+  async function deleteRows(tab, objs) {
+    if (!objs.length) return;
+    await verifyRows(tab, objs);
+    const requests = [...objs].sort((a, b) => b._row - a._row).map(o => ({
+      deleteDimension: { range: { sheetId: S.sheetIds[tab], dimension: 'ROWS', startIndex: o._row - 1, endIndex: o._row } }
+    }));
+    await api(`${BASE}:batchUpdate`, { method: 'POST', body: JSON.stringify({ requests }) });
+  }
+
+  // Run a write, then reload so the screen matches the sheet.
+  async function save(fn, okMsg) {
+    setStatus('Saving…');
+    try {
+      await fn();
+      await loadAll();
+      render();
+      if (okMsg) toast(okMsg);
+      return true;
+    } catch (e) {
+      setStatus('');
+      if (e.message !== 'Session expired') toast(e.message, true);
+      return false;
+    }
+  }
+
+  const changeRow = (task, field, oldV, newV, reason) => ({
+    'Change ID': newId('Change log'), 'Task ID': task['Task ID'], 'Field changed': field,
+    'Old value': oldV || '', 'New value': newV || '', 'Changed at': C.nowStamp(),
+    'Changed by': `${ME} (app)`, Reason: reason || ''
+  });
+
+  // ---------- routing ----------
+  function readHash() {
+    const h = new URLSearchParams(location.hash.slice(1));
+    S.planId = h.get('plan') || null;
+    if (['grid', 'board', 'gantt', 'issues'].includes(h.get('view'))) S.view = h.get('view');
+  }
+  function writeHash() {
+    const h = S.planId ? `#plan=${encodeURIComponent(S.planId)}&view=${S.view}` : '#';
+    if (location.hash !== h && !(h === '#' && !location.hash)) history.replaceState(null, '', h);
+  }
+
+  const plan = () => S.rows.Plans.find(p => p['Plan ID'] === S.planId);
+  const task = id => S.rows.Tasks.find(t => t['Task ID'] === id);
+  const people = () => {
+    const names = new Set(S.rows.People.map(p => p.Nickname).filter(Boolean));
+    S.rows.Tasks.forEach(t => { if (t.Owner) names.add(t.Owner); });
+    return [...names].sort();
+  };
+
+  // ---------- rendering ----------
+  function render() {
+    writeHash();
+    if (S.planId && !plan()) S.planId = null;
+    if (S.planId) renderPlan(); else renderHome();
+    if (!$('#panel').hidden) {
+      if (S.panelTask === 'new' || task(S.panelTask)) renderPanel(); else closePanel();
+    }
+  }
+
+  function renderHome() {
+    S.m = null;
+    $('#crumb').textContent = '';
+    const plans = S.rows.Plans.filter(p => S.showArchived || String(p.Status).toLowerCase() !== 'archived');
+    const cards = plans.map(p => {
+      const m = C.model(S.rows.Tasks, S.rows.Dependencies, p['Plan ID']);
+      const sm = C.summary(m);
+      const hi = C.issues(m).filter(i => i.sev === 'high').length;
+      return `<button class="plan-card" data-action="open-plan" data-id="${esc(p['Plan ID'])}">
+        <div class="pc-top"><span class="pc-name">${esc(p['Plan name'] || 'Untitled plan')}</span><span class="chip s-${slug(p.Status || 'Active')}">${esc(p.Status || 'Active')}</span></div>
+        <div class="pc-desc">${esc(p.Description || '')}</div>
+        <div class="bar"><span style="width:${sm.pct.toFixed(0)}%"></span></div>
+        <div class="pc-meta"><span>${sm.pct.toFixed(0)}% complete</span><span>${sm.done}/${sm.total} tasks</span>${sm.overdue ? `<span class="warn">${sm.overdue} overdue</span>` : ''}${hi ? `<span class="bad">${hi} issue${hi > 1 ? 's' : ''}</span>` : ''}</div>
+        <div class="pc-dates">${esc(fmtDate(p['Start date']))} → ${esc(fmtDate(p['End date']))}</div>
+      </button>`;
+    }).join('');
+    $('#main').innerHTML = `<div class="home">
+      <div class="home-head"><h1>My plans</h1><div class="spacer"></div>
+        <label class="check"><input type="checkbox" data-change="archived" ${S.showArchived ? 'checked' : ''}> Show archived</label>
+        <button class="btn primary" data-action="new-plan">+ New plan</button></div>
+      ${cards ? `<div class="plan-grid">${cards}</div>` : `<div class="empty"><p>No plans yet.</p><button class="btn primary" data-action="new-plan">Create your first plan</button></div>`}
+    </div>`;
+  }
+
+  function renderPlan() {
+    const p = plan();
+    const m = C.model(S.rows.Tasks, S.rows.Dependencies, p['Plan ID']);
+    S.m = m;
+    const sm = C.summary(m);
+    const iss = C.issues(m);
+    const props = C.proposals(m);
+    const targetEnd = C.dnum(p['End date']);
+    const late = targetEnd != null && sm.finish != null && sm.finish > targetEnd;
+    $('#crumb').innerHTML = `<span class="sep">›</span><strong>${esc(p['Plan name'] || 'Untitled plan')}</strong>`;
+    const tabs = [['grid', 'Grid'], ['board', 'Board'], ['gantt', 'Gantt'], ['issues', 'Issues']].map(([k, l]) =>
+      `<button class="tab${S.view === k ? ' on' : ''}" data-action="view" data-view="${k}">${l}${k === 'issues' && iss.length ? ` <b class="count">${iss.length}</b>` : ''}</button>`).join('');
+    let body = '';
+    if (S.view === 'board') body = viewBoard(m);
+    else if (S.view === 'gantt') body = viewGantt(m);
+    else if (S.view === 'issues') body = viewIssues(iss);
+    else body = viewGrid(m, iss);
+    $('#main').innerHTML = `<div class="plan">
+      <div class="plan-head">
+        <div><h1>${esc(p['Plan name'] || 'Untitled plan')} <span class="chip s-${slug(p.Status || 'Active')}">${esc(p.Status || 'Active')}</span></h1>
+          ${p.Description ? `<p class="muted">${esc(p.Description)}</p>` : ''}</div>
+        <div class="spacer"></div>
+        <button class="btn primary" data-action="new-task">+ Add task</button>
+        <button class="btn" data-action="check-schedule">Check schedule${props.length ? ` <b class="count warn">${props.length}</b>` : ''}</button>
+        <button class="btn" data-action="baseline">Set baseline</button>
+        <button class="btn" data-action="edit-plan">Edit plan</button>
+      </div>
+      <div class="metrics">
+        <div class="metric"><span>Progress</span><b>${sm.pct.toFixed(0)}%</b><div class="bar"><span style="width:${sm.pct.toFixed(0)}%"></span></div></div>
+        <div class="metric"><span>Tasks done</span><b>${sm.done} / ${sm.total}</b></div>
+        <div class="metric${sm.overdue ? ' warn' : ''}"><span>Overdue</span><b>${sm.overdue}</b></div>
+        <div class="metric${sm.slipped ? ' warn' : ''}"><span>Slipped vs baseline</span><b>${sm.slipped}</b></div>
+        <div class="metric"><span>On critical path</span><b>${sm.critical}</b></div>
+        <div class="metric${late ? ' bad' : ''}"><span>Forecast finish</span><b>${esc(fmtN(sm.finish))}</b>${targetEnd != null ? `<small>Target ${esc(fmtN(targetEnd))}</small>` : ''}</div>
+      </div>
+      <nav class="tabs">${tabs}</nav>
+      <section class="view">${body}</section>
+    </div>`;
+  }
+
+  function issueCounts(iss) {
+    const c = new Map();
+    for (const i of iss) if (i.task) { const id = i.task['Task ID']; const x = c.get(id) || { n: 0, sev: 'low', msgs: [] }; x.n++; x.msgs.push(i.msg); if (i.sev === 'high' || (i.sev === 'medium' && x.sev === 'low')) x.sev = i.sev; c.set(id, x); }
+    return c;
+  }
+
+  function viewGrid(m, iss) {
+    const counts = issueCounts(iss);
+    const rows = m.order.filter(({ t }) => !S.hideDone || !C.isDone(t)).map(({ t, depth }) => {
+      const id = t['Task ID'];
+      const x = m.eff.get(id);
+      const isSum = m.children.has(id);
+      const ms = C.isYes(t.Milestone);
+      const ic = counts.get(id);
+      return `<tr data-action="open-task" data-id="${esc(id)}" data-name="${esc(String(t['Task name'] || '').toLowerCase())}" class="${isSum ? 'sum' : ''}${m.critical.has(id) ? ' crit' : ''}">
+        <td class="name" style="padding-left:${12 + depth * 20}px">${isSum ? '▾ ' : ''}${ms ? '<span class="dia">◆</span> ' : ''}${esc(t['Task name'] || '(no name)')}</td>
+        <td>${esc(t.Bucket)}</td><td>${esc(t.Owner)}</td>
+        <td>${esc(fmtN(x.s))}</td><td>${esc(fmtN(x.e))}</td><td>${esc(fmtDate(t['Due date']))}</td>
+        <td>${isSum ? '' : `<span class="chip s-${slug(t.Status || 'Not started')}">${esc(t.Status || 'Not started')}</span>`}</td>
+        <td><div class="bar sm"><span style="width:${x.pct.toFixed(0)}%"></span></div></td>
+        <td>${isSum ? '' : `<span class="pri p-${slug(t.Priority)}">${esc(t.Priority)}</span>`}</td>
+        <td>${ic ? `<span class="flag ${ic.sev}" title="${esc(ic.msgs.join('\n'))}">${ic.n}</span>` : ''}</td>
+      </tr>`;
+    }).join('');
+    return `<div class="toolbar">
+        <input type="search" placeholder="Search tasks" data-input="search" class="search">
+        <label class="check"><input type="checkbox" data-change="hidedone" ${S.hideDone ? 'checked' : ''}> Hide completed</label>
+      </div>
+      ${rows ? `<div class="table-wrap"><table class="grid"><thead><tr><th>Task</th><th>Bucket</th><th>Owner</th><th>Start</th><th>End</th><th>Due</th><th>Status</th><th>Progress</th><th>Priority</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>`
+        : `<div class="empty"><p>No tasks yet.</p><button class="btn primary" data-action="new-task">Add the first task</button></div>`}`;
+  }
+
+  function viewBoard(m) {
+    const by = S.boardBy;
+    const leaves = m.order.map(o => o.t).filter(t => !m.children.has(t['Task ID']));
+    const keyOf = t => by === 'Status' ? (t.Status || 'Not started') : String(t[by] || '');
+    let keys = by === 'Status' ? STATUSES.slice() : by === 'Priority' ? PRIORITIES.slice() : [...new Set(leaves.map(keyOf).filter(Boolean))].sort();
+    leaves.forEach(t => { const k = keyOf(t); if (!keys.includes(k)) keys.push(k); });
+    if (!keys.length) keys = [''];
+    const cols = keys.map(k => {
+      const cards = leaves.filter(t => keyOf(t) === k).map(t => {
+        const x = m.eff.get(t['Task ID']);
+        return `<div class="card${m.critical.has(t['Task ID']) ? ' crit' : ''}" draggable="true" data-drag="${esc(t['Task ID'])}" data-action="open-task" data-id="${esc(t['Task ID'])}">
+          <div class="card-name">${C.isYes(t.Milestone) ? '<span class="dia">◆</span> ' : ''}${esc(t['Task name'] || '(no name)')}</div>
+          <div class="bar sm"><span style="width:${x.pct.toFixed(0)}%"></span></div>
+          <div class="card-meta">${t.Owner ? `<span>👤 ${esc(t.Owner)}</span>` : ''}${t['End date'] ? `<span>${esc(fmtDate(t['End date']))}</span>` : ''}${t.Priority && by !== 'Priority' ? `<span class="pri p-${slug(t.Priority)}">${esc(t.Priority)}</span>` : ''}</div>
+        </div>`;
+      }).join('');
+      return `<div class="col" data-drop="${esc(k)}"><div class="col-head">${esc(k || '(none)')}<span>${leaves.filter(t => keyOf(t) === k).length}</span></div>${cards}</div>`;
+    }).join('');
+    return `<div class="toolbar"><span class="muted">Group by</span>
+      <select data-change="boardby">${['Status', 'Bucket', 'Owner', 'Priority'].map(o => opt(o, by)).join('')}</select>
+      <span class="muted small">Drag cards between columns to update them.</span></div>
+      <div class="board">${cols}</div>`;
+  }
+
+  function viewGantt(m) {
+    const rows = m.order;
+    if (!rows.length) return `<div class="empty"><p>No tasks yet.</p><button class="btn primary" data-action="new-task">Add the first task</button></div>`;
+    const RH = 34, HEAD = 46;
+    const px = { day: 30, week: 12, month: 4 }[S.zoom];
+    let min = Infinity, max = -Infinity;
+    for (const { t } of rows) {
+      const x = m.eff.get(t['Task ID']);
+      for (const v of [x.s, x.e, C.dnum(t['Baseline start']), C.dnum(t['Baseline end']), C.dnum(t['Due date'])]) {
+        if (v != null) { min = Math.min(min, v); max = Math.max(max, v); }
+      }
+    }
+    const today = C.dnum(C.todayISO());
+    if (!isFinite(min)) { min = today; max = today + 30; }
+    min -= 4; max += 10;
+    if (S.zoom !== 'day') { const dow = new Date(min * DAYMS).getUTCDay(); min -= (dow + 6) % 7; }
+    const W = (max - min + 1) * px;
+    const H = HEAD + rows.length * RH;
+    const X = n => (n - min) * px;
+    const idx = new Map(rows.map(({ t }, i) => [t['Task ID'], i]));
+    let g = '';
+
+    // header + grid
+    for (let n = min; n <= max; n++) {
+      const d = new Date(n * DAYMS);
+      const dom = d.getUTCDate(), dow = d.getUTCDay();
+      if (dom === 1 || n === min) g += `<text x="${X(n) + 4}" y="16" class="g-month">${esc(d.toLocaleDateString('en-PH', { timeZone: 'UTC', month: 'short', year: 'numeric' }))}</text><line x1="${X(n)}" y1="0" x2="${X(n)}" y2="${H}" class="g-mline"/>`;
+      if (S.zoom === 'day') {
+        if (dow === 0 || dow === 6) g += `<rect x="${X(n)}" y="${HEAD}" width="${px}" height="${H - HEAD}" class="g-wkend"/>`;
+        g += `<text x="${X(n) + px / 2}" y="38" class="g-day" text-anchor="middle">${dom}</text>`;
+      } else if (S.zoom === 'week' && dow === 1) {
+        g += `<line x1="${X(n)}" y1="${HEAD - 14}" x2="${X(n)}" y2="${H}" class="g-wline"/><text x="${X(n) + 3}" y="38" class="g-day">${dom}</text>`;
+      }
+    }
+    g += `<line x1="0" y1="${HEAD}" x2="${W}" y2="${HEAD}" class="g-mline"/>`;
+    rows.forEach((_, i) => { if (i % 2) g += `<rect x="0" y="${HEAD + i * RH}" width="${W}" height="${RH}" class="g-alt"/>`; });
+    if (today >= min && today <= max) g += `<line x1="${X(today) + px / 2}" y1="${HEAD - 6}" x2="${X(today) + px / 2}" y2="${H}" class="g-today"/>`;
+
+    // dependency arrows (drawn under the bars)
+    let arrows = '';
+    for (const d of m.deps) {
+      const a = d['Predecessor task ID'], b = d['Successor task ID'];
+      const pa = m.eff.get(a), pb = m.eff.get(b);
+      if (a === b || pa.s == null || pb.s == null) continue;
+      const ya = HEAD + idx.get(a) * RH + RH / 2, yb = HEAD + idx.get(b) * RH + RH / 2;
+      const type = C.depType(d);
+      const fromEnd = type === 'FS' || type === 'FF';
+      const toStart = type === 'FS' || type === 'SS';
+      const x1 = fromEnd ? X(pa.e + 1) : X(pa.s);
+      const x2 = toStart ? X(pb.s) : X(pb.e + 1);
+      const bad = pb.s < C.minStart(d, pa, pb);
+      arrows += `<path d="${C.arrowPath(x1, ya, fromEnd ? 1 : -1, x2, yb, toStart ? 1 : -1, RH)}" class="g-arrow${bad ? ' bad' : ''}" marker-end="url(#${bad ? 'ahb' : 'ah'})"><title>${esc(C.TYPE_NAMES[type])}${C.lagOf(d) ? `, lag ${C.lagOf(d)}d` : ''}</title></path>`;
+    }
+
+    // bars
+    let bars = '';
+    rows.forEach(({ t }, i) => {
+      const id = t['Task ID'];
+      const x = m.eff.get(id);
+      const y = HEAD + i * RH;
+      const tip = `${t['Task name'] || ''}\n${fmtN(x.s)} → ${fmtN(x.e)}${t.Owner ? `\nOwner: ${t.Owner}` : ''}\n${x.pct.toFixed(0)}% complete`;
+      const bs = C.dnum(t['Baseline start']), be = C.dnum(t['Baseline end']);
+      if (bs != null && be != null && !m.children.has(id) && (bs !== x.s || be !== x.e)) {
+        bars += `<rect x="${X(bs)}" y="${y + 25}" width="${Math.max(px, (be - bs + 1) * px)}" height="4" rx="2" class="g-base"><title>Baseline ${esc(fmtN(bs))} → ${esc(fmtN(be))}</title></rect>`;
+      }
+      const due = C.dnum(t['Due date']);
+      if (due != null) bars += `<path d="M${X(due + 1)},${y + 5}l-4,-4h8z" class="g-due"><title>Due ${esc(fmtN(due))}</title></path>`;
+      if (x.s == null) return;
+      const bx = X(x.s), bw = Math.max(px, (x.e - x.s + 1) * px);
+      const crit = m.critical.has(id);
+      const cls = C.isDone(t) ? 'done' : crit ? 'crit' : '';
+      if (C.isYes(t.Milestone)) {
+        const cx = bx + px / 2, cy = y + RH / 2;
+        bars += `<path d="M${cx},${cy - 8}L${cx + 8},${cy}L${cx},${cy + 8}L${cx - 8},${cy}Z" class="g-ms ${cls}" data-action="open-task" data-id="${esc(id)}"><title>${esc(tip)}</title></path>`;
+      } else if (m.children.has(id)) {
+        bars += `<path d="M${bx},${y + 10}h${bw}v10l-5,-4h${-(bw - 10)}l-5,4z" class="g-sum" data-action="open-task" data-id="${esc(id)}"><title>${esc(tip)}</title></path>`;
+      } else {
+        bars += `<g data-action="open-task" data-id="${esc(id)}" class="g-task ${cls}"><title>${esc(tip)}</title>
+          <rect x="${bx}" y="${y + 7}" width="${bw}" height="18" rx="4" class="g-bar"/>
+          <rect x="${bx}" y="${y + 7}" width="${bw * x.pct / 100}" height="18" rx="4" class="g-prog"/></g>`;
+      }
+      if (t.Owner) bars += `<text x="${bx + bw + 14}" y="${y + 21}" class="g-label">${esc(t.Owner)}</text>`;
+    });
+
+    const left = rows.map(({ t, depth }) => `<div class="g-row${m.children.has(t['Task ID']) ? ' sum' : ''}${m.critical.has(t['Task ID']) ? ' crit' : ''}" style="padding-left:${10 + depth * 16}px" data-action="open-task" data-id="${esc(t['Task ID'])}" title="${esc(t['Task name'])}">${C.isYes(t.Milestone) ? '◆ ' : ''}${esc(t['Task name'] || '(no name)')}</div>`).join('');
+
+    return `<div class="toolbar"><span class="muted">Zoom</span>
+        ${['day', 'week', 'month'].map(z => `<button class="btn sm${S.zoom === z ? ' on' : ''}" data-action="zoom" data-zoom="${z}">${z[0].toUpperCase() + z.slice(1)}</button>`).join('')}
+        <span class="legend"><i class="lg-bar"></i>Task <i class="lg-crit"></i>Critical path <i class="lg-base"></i>Baseline <i class="lg-due"></i>Due date <i class="lg-today"></i>Today</span></div>
+      <div class="gantt"><div class="g-left"><div class="g-lhead" style="height:${HEAD}px">Task</div>${left}</div>
+        <svg class="g-chart" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">
+          <defs><marker id="ah" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L8,4L0,8z" class="g-ahead"/></marker>
+          <marker id="ahb" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L8,4L0,8z" class="g-ahead bad"/></marker></defs>
+          ${g}${arrows}${bars}</svg></div>`;
+  }
+
+  function viewIssues(iss) {
+    if (!iss.length) return `<div class="empty ok"><p>✓ No problems found. Dependencies, dates and owners all check out.</p></div>`;
+    const label = { high: 'Needs attention', medium: 'Worth checking', low: 'Minor' };
+    return ['high', 'medium', 'low'].map(sev => {
+      const list = iss.filter(i => i.sev === sev);
+      if (!list.length) return '';
+      return `<h3 class="iss-h ${sev}">${label[sev]} <span>${list.length}</span></h3><ul class="issues">${list.map(i =>
+        `<li class="${sev}"${i.task ? ` data-action="open-task" data-id="${esc(i.task['Task ID'])}"` : ''}><b>${esc(i.task ? i.task['Task name'] || i.task['Task ID'] : 'Plan')}</b><span>${esc(i.msg)}</span></li>`).join('')}</ul>`;
+    }).join('');
+  }
+
+  // ---------- task panel ----------
+  function openPanel(id) { S.panelTask = id; $('#panel').hidden = false; renderPanel(); }
+  function closePanel() { S.panelTask = null; $('#panel').hidden = true; $('#panel').innerHTML = ''; }
+
+  function descendants(m, id) {
+    const out = new Set();
+    const stack = [id];
+    while (stack.length) { const x = stack.pop(); for (const c of m.children.get(x) || []) if (!out.has(c['Task ID'])) { out.add(c['Task ID']); stack.push(c['Task ID']); } }
+    return out;
+  }
+
+  function renderPanel() {
+    const m = S.m || C.model(S.rows.Tasks, S.rows.Dependencies, S.planId);
+    const isNew = S.panelTask === 'new';
+    const t = isNew ? { Status: 'Not started', Priority: 'Medium', '% complete': 0 } : task(S.panelTask);
+    const id = t['Task ID'];
+    const isSum = !isNew && m.children.has(id);
+    const blocked = isNew ? new Set() : descendants(m, id);
+    const parents = m.order.map(o => o.t).filter(x => x['Task ID'] !== id && !blocked.has(x['Task ID']));
+    const buckets = [...new Set(m.tasks.map(x => x.Bucket).filter(Boolean))].sort();
+
+    let depHtml = '', comHtml = '', histHtml = '';
+    if (!isNew) {
+      const preds = m.pred.get(id) || [];
+      const succs = m.succ.get(id) || [];
+      const existing = new Set(preds.map(d => d['Predecessor task ID']));
+      const choices = m.order.map(o => o.t).filter(x => x['Task ID'] !== id && !existing.has(x['Task ID']));
+      depHtml = `<section class="p-sec"><h3>Depends on</h3>
+        ${preds.length ? `<ul class="deps">${preds.map(d => {
+          const p = task(d['Predecessor task ID']);
+          return `<li><span class="dep-name">${esc(p ? p['Task name'] : d['Predecessor task ID'])}</span>
+            <select data-dep="${esc(d['Dependency ID'])}" data-depfield="Type (FS/SS/FF/SF)">${Object.entries(C.TYPE_NAMES).map(([k, v]) => opt(k, C.depType(d), v)).join('')}</select>
+            <input type="number" step="1" value="${esc(C.lagOf(d))}" data-dep="${esc(d['Dependency ID'])}" data-depfield="Lag (days)" title="Lag in days (negative = lead)" class="lag">
+            <button class="icon" data-action="del-dep" data-id="${esc(d['Dependency ID'])}" title="Remove">✕</button></li>`;
+        }).join('')}</ul>` : '<p class="muted small">No predecessors.</p>'}
+        ${choices.length ? `<div class="dep-add"><select id="dep-pred"><option value="">Add a predecessor…</option>${choices.map(x => opt(x['Task ID'], '', x['Task name'] || x['Task ID'])).join('')}</select>
+          <select id="dep-type">${Object.entries(C.TYPE_NAMES).map(([k, v]) => opt(k, 'FS', v)).join('')}</select>
+          <input id="dep-lag" type="number" step="1" value="0" class="lag" title="Lag in days">
+          <button class="btn sm" data-action="add-dep">Add</button></div>` : ''}
+        ${succs.length ? `<p class="muted small">Needed by: ${succs.map(d => esc((task(d['Successor task ID']) || {})['Task name'] || d['Successor task ID'])).join(', ')}</p>` : ''}
+      </section>`;
+
+      const comments = S.rows.Comments.filter(c => c['Task ID'] === id).sort((a, b) => String(b['Date and time']).localeCompare(String(a['Date and time'])));
+      comHtml = `<section class="p-sec"><h3>Updates & comments</h3>
+        <div class="com-add"><textarea id="com-text" rows="2" placeholder="Post an update"></textarea><button class="btn sm primary" data-action="add-comment">Post</button></div>
+        ${comments.length ? `<ul class="comments">${comments.map(c => `<li><div class="com-meta"><b>${esc(c.Author)}</b> · ${esc(c['Date and time'])}</div><div class="com-body">${esc(c.Comment)}</div></li>`).join('')}</ul>` : '<p class="muted small">No updates yet.</p>'}
+      </section>`;
+
+      const hist = S.rows['Change log'].filter(c => c['Task ID'] === id).sort((a, b) => String(b['Changed at']).localeCompare(String(a['Changed at'])));
+      histHtml = `<section class="p-sec"><h3>Schedule history</h3>
+        ${hist.length ? `<ul class="hist">${hist.map(h => `<li><div><b>${esc(h['Field changed'])}</b>: ${esc(fmtDate(h['Old value']) === '—' ? '(blank)' : fmtDate(h['Old value']))} → ${esc(fmtDate(h['New value']) === '—' ? '(blank)' : fmtDate(h['New value']))}</div>
+          <div class="muted small">${esc(h['Changed at'])} · ${esc(h['Changed by'])}${h.Reason ? ` · ${esc(h.Reason)}` : ''}</div></li>`).join('')}</ul>` : '<p class="muted small">Dates haven\'t moved yet.</p>'}
+        ${t['Baseline start'] || t['Baseline end'] ? `<p class="muted small">Baseline: ${esc(fmtDate(t['Baseline start']))} → ${esc(fmtDate(t['Baseline end']))}</p>` : ''}
+      </section>`;
+    }
+
+    $('#panel').innerHTML = `<div class="p-head"><h2>${isNew ? 'New task' : 'Task'}</h2><button class="icon" data-action="close-panel" title="Close">✕</button></div>
+      <form id="task-form" class="p-body" autocomplete="off">
+        <label class="fld"><span>Task name</span><input name="name" required value="${esc(t['Task name'])}"></label>
+        <div class="row2"><label class="fld"><span>Bucket</span><input name="bucket" list="dl-buckets" value="${esc(t.Bucket)}"></label>
+          <label class="fld"><span>Owner (nickname)</span><input name="owner" list="dl-people" value="${esc(t.Owner)}"></label></div>
+        <datalist id="dl-buckets">${buckets.map(b => `<option value="${esc(b)}">`).join('')}</datalist>
+        <datalist id="dl-people">${people().map(p => `<option value="${esc(p)}">`).join('')}</datalist>
+        ${isSum ? `<p class="muted small">Summary task: dates and progress roll up from its subtasks (${esc(fmtN(m.eff.get(id).s))} → ${esc(fmtN(m.eff.get(id).e))}).</p>` : ''}
+        <div class="row3"><label class="fld"><span>Start</span><input type="date" name="start" value="${esc(t['Start date'])}"></label>
+          <label class="fld"><span>End</span><input type="date" name="end" value="${esc(t['End date'])}"></label>
+          <label class="fld"><span>Due</span><input type="date" name="due" value="${esc(t['Due date'])}"></label></div>
+        <div class="row3"><label class="fld"><span>Status</span><select name="status">${STATUSES.map(s => opt(s, t.Status || 'Not started')).join('')}</select></label>
+          <label class="fld"><span>% complete</span><input type="number" name="pct" min="0" max="100" step="5" value="${esc(t['% complete'] === '' ? 0 : t['% complete'])}"></label>
+          <label class="fld"><span>Priority</span><select name="priority">${PRIORITIES.map(s => opt(s, t.Priority || 'Medium')).join('')}</select></label></div>
+        <div class="row3"><label class="fld"><span>Parent task</span><select name="parent"><option value="">(none)</option>${parents.map(x => opt(x['Task ID'], t['Parent task ID'], x['Task name'] || x['Task ID'])).join('')}</select></label>
+          <label class="fld"><span>Effort (hours)</span><input type="number" name="effort" min="0" step="0.5" value="${esc(t['Effort (hours)'])}"></label>
+          <label class="check fld-check"><input type="checkbox" name="milestone" ${C.isYes(t.Milestone) ? 'checked' : ''}> Milestone</label></div>
+        <label class="fld"><span>Notes</span><textarea name="notes" rows="3">${esc(t.Notes)}</textarea></label>
+        ${isNew ? '' : `<label class="fld"><span>Reason, if you changed any dates</span><input name="reason" placeholder="e.g. Vendor demo moved"></label>
+          <label class="check"><input type="checkbox" name="rebaseline"> Make these dates the new baseline</label>`}
+        <div class="p-actions"><button class="btn primary" type="submit">${isNew ? 'Create task' : 'Save changes'}</button>
+          ${isNew ? '' : '<button class="btn danger" type="button" data-action="del-task">Delete</button>'}</div>
+      </form>
+      ${depHtml}${comHtml}${histHtml}`;
+    $('#task-form').onsubmit = e => { e.preventDefault(); saveTask(e.target); };
+  }
+
+  async function saveTask(f) {
+    const fd = new FormData(f);
+    const get = k => String(fd.get(k) ?? '').trim();
+    const isNew = S.panelTask === 'new';
+    const old = isNew ? null : task(S.panelTask);
+    const t = isNew ? {} : Object.assign({}, old);
+    t['Task name'] = get('name');
+    if (!t['Task name']) return toast('Give the task a name.', true);
+    t['Plan ID'] = S.planId;
+    t.Bucket = get('bucket'); t.Owner = get('owner');
+    t['Start date'] = get('start'); t['End date'] = get('end'); t['Due date'] = get('due');
+    t.Status = get('status') || 'Not started'; t.Priority = get('priority');
+    t.Milestone = fd.get('milestone') ? 'Yes' : 'No';
+    t['Parent task ID'] = get('parent'); t['Effort (hours)'] = get('effort'); t.Notes = get('notes');
+    if (t.Milestone === 'Yes' && t['Start date']) t['End date'] = t['Start date'];
+    if (t.Milestone === 'Yes' && !t['Start date'] && t['End date']) t['Start date'] = t['End date'];
+    const s = C.dnum(t['Start date']), e = C.dnum(t['End date']);
+    if (s != null && e != null && e < s) return toast('The end date is before the start date.', true);
+    let pct = get('pct') === '' ? 0 : Math.max(0, Math.min(100, Number(get('pct')) || 0));
+    if (t.Status === 'Completed') pct = 100;
+    else if (pct === 100) t.Status = 'Completed';
+    else if (pct > 0 && t.Status === 'Not started') t.Status = 'In progress';
+    t['% complete'] = pct;
+    t['Duration (days)'] = s != null && e != null ? e - s + 1 : '';
+    t['Last updated'] = C.nowStamp();
+    if (fd.get('rebaseline') || (!t['Baseline start'] && !t['Baseline end'])) { t['Baseline start'] = t['Start date']; t['Baseline end'] = t['End date']; }
+
+    const logs = [];
+    if (!isNew) {
+      for (const fld of ['Start date', 'End date', 'Due date']) {
+        if ((old[fld] || '') !== (t[fld] || '')) logs.push(changeRow(t, fld, old[fld], t[fld], get('reason')));
+      }
+    } else {
+      t['Task ID'] = newId('Tasks');
+    }
+    const ok = await save(async () => {
+      if (isNew) await appendRows('Tasks', [t]); else await updateRows('Tasks', [t]);
+      await appendRows('Change log', logs);
+    }, isNew ? 'Task created' : 'Saved');
+    if (!ok) return;
+    if (isNew) openPanel(t['Task ID']);
+    const props = C.proposals(S.m || C.model(S.rows.Tasks, S.rows.Dependencies, S.planId));
+    if (props.length) scheduleDialog(props, 'Some tasks now start before their dependencies allow.');
+  }
+
+  async function deleteTask() {
+    const t = task(S.panelTask);
+    if (!t || !confirm(`Delete "${t['Task name']}"? Its dependency links are removed too.`)) return;
+    const id = t['Task ID'];
+    const kids = S.rows.Tasks.filter(x => x['Parent task ID'] === id).map(x => Object.assign({}, x, { 'Parent task ID': t['Parent task ID'] || '' }));
+    const deps = S.rows.Dependencies.filter(d => d['Predecessor task ID'] === id || d['Successor task ID'] === id);
+    closePanel();
+    await save(async () => {
+      await updateRows('Tasks', kids);
+      await deleteRows('Dependencies', deps);
+      await deleteRows('Tasks', [t]);
+    }, 'Task deleted');
+  }
+
+  // ---------- dialogs ----------
+  function openDialog(html, onSubmit) {
+    const d = $('#dlg');
+    d.innerHTML = html;
+    d.showModal();
+    const f = d.querySelector('form');
+    if (f) f.onsubmit = async e => {
+      e.preventDefault();
+      if (e.submitter && e.submitter.value === 'cancel') { d.close(); return; }
+      try { const keep = await onSubmit(new FormData(f), f); if (keep !== false) d.close(); } catch (err) { toast(err.message, true); }
+    };
+  }
+
+  function planDialog(p) {
+    const isNew = !p;
+    p = p || { Status: 'Active' };
+    openDialog(`<form class="dlg"><h2>${isNew ? 'New plan' : 'Edit plan'}</h2>
+      <label class="fld"><span>Plan name</span><input name="name" required value="${esc(p['Plan name'])}"></label>
+      <label class="fld"><span>Description</span><textarea name="desc" rows="2">${esc(p.Description)}</textarea></label>
+      <div class="row2"><label class="fld"><span>Start</span><input type="date" name="start" value="${esc(p['Start date'])}"></label>
+        <label class="fld"><span>Target end</span><input type="date" name="end" value="${esc(p['End date'])}"></label></div>
+      ${isNew ? '' : `<label class="fld"><span>Status</span><select name="status">${PLAN_STATUSES.map(s => opt(s, p.Status || 'Active')).join('')}</select></label>`}
+      <p class="muted small">Use project names and general activity names only. No confidential details or personal data.</p>
+      <div class="dlg-actions"><button class="btn" value="cancel" formnovalidate>Cancel</button><button class="btn primary">${isNew ? 'Create plan' : 'Save'}</button></div></form>`,
+      async fd => {
+        const o = Object.assign({}, p, {
+          'Plan name': String(fd.get('name')).trim(), Description: String(fd.get('desc') || '').trim(),
+          'Start date': fd.get('start') || '', 'End date': fd.get('end') || ''
+        });
+        if (isNew) { o['Plan ID'] = newId('Plans'); o['Date created'] = C.todayISO(); o.Status = 'Active'; } else o.Status = fd.get('status');
+        const ok = await save(() => isNew ? appendRows('Plans', [o]) : updateRows('Plans', [o]), isNew ? 'Plan created' : 'Plan saved');
+        if (ok && isNew) { S.planId = o['Plan ID']; S.view = 'grid'; render(); }
+      });
+  }
+
+  function scheduleDialog(props, intro) {
+    if (!props.length) { toast('Every task respects its dependencies.'); return; }
+    openDialog(`<form class="dlg wide"><h2>Reschedule to respect dependencies</h2>
+      <p class="muted">${esc(intro || 'These tasks start before their dependencies allow.')} Tick the moves you approve. Durations stay the same.</p>
+      <ul class="props">${props.map((p, i) => `<li><label class="check"><input type="checkbox" name="p${i}" checked>
+        <span><b>${esc(p.task['Task name'])}</b><br><span class="muted small">${esc(fmtN(p.oldS))} → ${esc(fmtN(p.oldE))} &nbsp;⇒&nbsp; <b>${esc(fmtN(p.newS))} → ${esc(fmtN(p.newE))}</b> (+${p.delta} day${p.delta > 1 ? 's' : ''})${p.because.length ? ` · waits for ${esc(p.because.join(', '))}` : ''}</span></span></label></li>`).join('')}</ul>
+      <label class="fld"><span>Reason for the change log</span><input name="reason" value="Rescheduled to respect dependencies"></label>
+      <div class="dlg-actions"><button class="btn" value="cancel" formnovalidate>Not now</button><button class="btn primary">Apply selected</button></div></form>`,
+      async fd => {
+        const chosen = props.filter((_, i) => fd.get('p' + i));
+        if (!chosen.length) return;
+        const reason = String(fd.get('reason') || '');
+        const upd = [], logs = [];
+        for (const p of chosen) {
+          const t = Object.assign({}, task(p.task['Task ID']));
+          const ns = C.fromDnum(p.newS), ne = C.fromDnum(p.newE);
+          logs.push(changeRow(t, 'Start date', t['Start date'], ns, reason));
+          if (!C.isYes(t.Milestone)) logs.push(changeRow(t, 'End date', t['End date'], ne, reason));
+          t['Start date'] = ns; t['End date'] = C.isYes(t.Milestone) ? ns : ne; t['Last updated'] = C.nowStamp();
+          upd.push(t);
+        }
+        await save(async () => { await updateRows('Tasks', upd); await appendRows('Change log', logs); }, `Moved ${upd.length} task${upd.length > 1 ? 's' : ''}`);
+      });
+  }
+
+  function peopleDialog() {
+    const list = S.rows.People;
+    openDialog(`<form class="dlg"><h2>People</h2>
+      <p class="muted small">First-name nicknames only. These appear as owner suggestions.</p>
+      ${list.length ? `<ul class="people">${list.map(p => `<li><b>${esc(p.Nickname)}</b><span class="muted">${esc(p.Role)}</span><button type="button" class="icon" data-action="del-person" data-id="${esc(p['Person ID'])}" title="Remove">✕</button></li>`).join('')}</ul>` : '<p class="muted">No one added yet.</p>'}
+      <div class="row2"><label class="fld"><span>Nickname</span><input name="nick" required></label><label class="fld"><span>Role</span><input name="role"></label></div>
+      <div class="dlg-actions"><button class="btn" value="cancel" formnovalidate>Close</button><button class="btn primary">Add person</button></div></form>`,
+      async fd => {
+        const o = { 'Person ID': newId('People'), Nickname: String(fd.get('nick')).trim(), Role: String(fd.get('role') || '').trim() };
+        if (await save(() => appendRows('People', [o]), 'Added')) peopleDialog();
+        return false;
+      });
+  }
+
+  // ---------- events ----------
+  document.addEventListener('click', async e => {
+    const el = e.target.closest('[data-action]');
+    if (!el) return;
+    const a = el.dataset.action;
+    const id = el.dataset.id;
+    switch (a) {
+      case 'home': S.planId = null; closePanel(); render(); break;
+      case 'open-plan': S.planId = id; S.view = 'grid'; render(); break;
+      case 'view': S.view = el.dataset.view; render(); break;
+      case 'zoom': S.zoom = el.dataset.zoom; render(); break;
+      case 'new-plan': planDialog(null); break;
+      case 'edit-plan': planDialog(plan()); break;
+      case 'new-task': openPanel('new'); break;
+      case 'open-task': openPanel(id); break;
+      case 'close-panel': closePanel(); break;
+      case 'del-task': deleteTask(); break;
+      case 'people': peopleDialog(); break;
+      case 'check-schedule': scheduleDialog(C.proposals(S.m)); break;
+      case 'refresh': try { await loadAll(); render(); toast('Up to date'); } catch (err) { toast(err.message, true); } break;
+      case 'signout':
+        if (token && google.accounts.oauth2.revoke) google.accounts.oauth2.revoke(token, () => {});
+        token = null; S.rows = {}; closePanel(); showSignin('Signed out.'); $('#main').innerHTML = ''; break;
+      case 'baseline': {
+        const tasks = S.m.tasks.filter(t => !S.m.children.has(t['Task ID']));
+        if (!tasks.length || !confirm('Set the baseline for every task in this plan to its current dates?')) break;
+        await save(() => updateRows('Tasks', tasks.map(t => Object.assign({}, t, { 'Baseline start': t['Start date'], 'Baseline end': t['End date'] }))), 'Baseline set');
+        break;
+      }
+      case 'add-dep': {
+        const pred = $('#dep-pred').value;
+        if (!pred) { toast('Pick a predecessor first.', true); break; }
+        if (C.createsCycle(S.m, pred, S.panelTask)) { toast('That link would create a circular dependency.', true); break; }
+        const d = { 'Dependency ID': newId('Dependencies'), 'Predecessor task ID': pred, 'Successor task ID': S.panelTask, 'Type (FS/SS/FF/SF)': $('#dep-type').value, 'Lag (days)': Number($('#dep-lag').value) || 0 };
+        if (await save(() => appendRows('Dependencies', [d]), 'Dependency added')) {
+          const props = C.proposals(S.m);
+          if (props.length) scheduleDialog(props, 'This link means some tasks now start too early.');
+        }
+        break;
+      }
+      case 'del-dep': {
+        const d = S.rows.Dependencies.find(x => x['Dependency ID'] === id);
+        if (d) await save(() => deleteRows('Dependencies', [d]), 'Dependency removed');
+        break;
+      }
+      case 'add-comment': {
+        const text = $('#com-text').value.trim();
+        if (!text) break;
+        const c = { 'Comment ID': newId('Comments'), 'Task ID': S.panelTask, 'Date and time': C.nowStamp(), Author: ME, Comment: text };
+        await save(() => appendRows('Comments', [c]), 'Update posted');
+        break;
+      }
+      case 'del-person': {
+        const p = S.rows.People.find(x => x['Person ID'] === id);
+        if (p && await save(() => deleteRows('People', [p]))) peopleDialog();
+        break;
+      }
+    }
+  });
+
+  document.addEventListener('change', async e => {
+    const el = e.target;
+    if (el.dataset.change === 'archived') { S.showArchived = el.checked; render(); }
+    else if (el.dataset.change === 'hidedone') { S.hideDone = el.checked; render(); }
+    else if (el.dataset.change === 'boardby') { S.boardBy = el.value; render(); }
+    else if (el.dataset.dep) {
+      const d = S.rows.Dependencies.find(x => x['Dependency ID'] === el.dataset.dep);
+      if (!d) return;
+      const o = Object.assign({}, d, { [el.dataset.depfield]: el.type === 'number' ? (Number(el.value) || 0) : el.value });
+      if (await save(() => updateRows('Dependencies', [o]), 'Dependency updated')) {
+        const props = C.proposals(S.m);
+        if (props.length) scheduleDialog(props, 'This change means some tasks now start too early.');
+      }
+    }
+  });
+
+  document.addEventListener('input', e => {
+    if (e.target.dataset.input !== 'search') return;
+    const q = e.target.value.trim().toLowerCase();
+    $$('table.grid tbody tr').forEach(tr => { tr.hidden = q && !tr.dataset.name.includes(q); });
+  });
+
+  // Board drag and drop.
+  document.addEventListener('dragstart', e => {
+    const c = e.target.closest && e.target.closest('[data-drag]');
+    if (c) { e.dataTransfer.setData('text/plain', c.dataset.drag); c.classList.add('dragging'); }
+  });
+  document.addEventListener('dragend', e => { const c = e.target.closest && e.target.closest('[data-drag]'); if (c) c.classList.remove('dragging'); });
+  document.addEventListener('dragover', e => { const col = e.target.closest && e.target.closest('[data-drop]'); if (col) { e.preventDefault(); col.classList.add('over'); } });
+  document.addEventListener('dragleave', e => { const col = e.target.closest && e.target.closest('[data-drop]'); if (col && !col.contains(e.relatedTarget)) col.classList.remove('over'); });
+  document.addEventListener('drop', async e => {
+    const col = e.target.closest && e.target.closest('[data-drop]');
+    if (!col) return;
+    e.preventDefault();
+    col.classList.remove('over');
+    const t = task(e.dataTransfer.getData('text/plain'));
+    const key = col.dataset.drop;
+    const field = S.boardBy;
+    if (!t || String(t[field] || (field === 'Status' ? 'Not started' : '')) === key) return;
+    const o = Object.assign({}, t, { [field]: key, 'Last updated': C.nowStamp() });
+    if (field === 'Status' && key === 'Completed') o['% complete'] = 100;
+    if (field === 'Status' && key === 'In progress' && !(+o['% complete'] > 0)) o['% complete'] = 0;
+    await save(() => updateRows('Tasks', [o]), `Moved to ${key || '(none)'}`);
+  });
+
+  document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('#panel').hidden && !$('#dlg').open) closePanel(); });
+
+  // Pick up changes Claude made in the sheet when you come back to the tab.
+  window.addEventListener('focus', async () => {
+    if (!token || Date.now() >= tokenExp || Date.now() - S.loadedAt < 60000) return;
+    if (!$('#panel').hidden || $('#dlg').open) return;
+    try { await loadAll(); render(); } catch (_) { /* shown on next action */ }
+  });
+
+  $('#signin-btn').addEventListener('click', async () => {
+    try {
+      $('#signin-btn').disabled = true;
+      setSigninMsg('Signing in…');
+      await requestToken();
+      await loadAll();
+      $('#signin').hidden = true;
+      $('#app').hidden = false;
+      readHash();
+      render();
+    } catch (e) {
+      setSigninMsg(e.message);
+    } finally {
+      $('#signin-btn').disabled = false;
+    }
+  });
+
+  if (window.google && google.accounts && google.accounts.oauth2) gisReady();
+  else window.__gisLoaded = gisReady;
+})();

@@ -1,1 +1,82 @@
-# planner
+# Planner
+
+A personal, Planner Premium-style project planner. It runs as a static site on GitHub Pages, keeps all its data in a private Google Sheet, and only opens for a Google account the sheet is shared with.
+
+**Live site:** https://chairell.github.io/planner/
+
+## What it does
+
+- Multiple plans, each with a grid view, a board you can drag cards across, a Gantt chart and an issues list.
+- Tasks with start, end and due dates, owner, bucket, status, % complete, priority, milestones, subtasks, effort and notes.
+- All four dependency types (finish-to-start, start-to-start, finish-to-finish, start-to-finish) with lag or lead.
+- Gantt chart with dependency arrows, critical path in red, baseline bars, due-date markers and a today line.
+- A change log row every time a start, end or due date moves, with the reason.
+- A dated updates thread on every task.
+- "Check schedule" proposes pushing tasks later when a dependency is broken, and only applies the moves you approve.
+- An issues list that flags broken or circular dependencies, finishes past the due date, overdue work, slippage from baseline, missing dates or owners, unlinked tasks, milestones with nothing leading to them, and buckets with no review or sign-off step.
+
+Scheduling uses calendar days. Weekends are shaded in the day view but are not skipped.
+
+## How access is protected
+
+- The site contains code only. Your plans live in the **Planner App Data** Google Sheet in your own Drive.
+- Signing in gives the page a short-lived Google token (about an hour) that stays in memory. Nothing is saved in the browser.
+- The OAuth app is kept in **Testing** mode with you as the only test user, so nobody else can sign in to it. Even if someone could, the sheet is shared with nobody else, so Google would refuse them.
+- Never commit secrets. The client ID and spreadsheet ID in `config.js` are not secrets.
+
+## Data rules
+
+The plans may hold BPI work data, kept to a minimum:
+
+- Project names only, not full project details.
+- General activity names, not specific activity descriptions.
+- No confidential information, and no client or employee personal data.
+- Owners as first-name nicknames only.
+- Keep the Google account protected with two-factor authentication or a passkey.
+
+## One-time setup
+
+### 1. Turn on GitHub Pages
+
+Repository **Settings → Pages → Build and deployment**: Source **Deploy from a branch**, branch **main**, folder **/ (root)**. Save. The site appears at https://chairell.github.io/planner/ within a minute or two.
+
+### 2. Create the Google sign-in
+
+In [Google Cloud Console](https://console.cloud.google.com/), signed in as the account that owns the sheet:
+
+1. Create a project, for example **Planner**.
+2. **APIs & Services → Library**: enable the **Google Sheets API**.
+3. **Google Auth Platform → Branding** (or the older **OAuth consent screen**): fill in the app name and your email.
+   - **Audience**: choose **External**, leave it in **Testing**, and add your own address as the only test user. (If your account is a Google Workspace account, **Internal** also works.)
+4. **Data access**: add the scope `https://www.googleapis.com/auth/spreadsheets`.
+5. **Clients → Create client**: type **Web application**. Under **Authorized JavaScript origins** add `https://chairell.github.io`. No redirect URI is needed.
+6. Copy the client ID and paste it into `CLIENT_ID` in `config.js`, then commit.
+
+Google shows an "unverified app" warning the first time you sign in, because the app is in Testing. Choose **Continue**. That's expected for a personal app.
+
+### 3. Sign in
+
+Open the site, sign in with the Google account that owns the sheet, and create your first plan.
+
+## Working with Claude
+
+Claude can read and update the same Google Sheet through the Google Drive connection, then the app picks up the changes (press **Refresh**, or switch back to the tab). When Claude edits the sheet it should follow these rules so the app stays consistent:
+
+- Give every new row a unique ID in the first column: `P-…` plans, `T-…` tasks, `D-…` dependencies, `CH-…` change log, `CM-…` comments, `U-…` people. (Rows without an ID get one automatically when the app next loads.)
+- Write dates as `YYYY-MM-DD` and timestamps as `YYYY-MM-DD HH:MM`.
+- Dependency type is `FS`, `SS`, `FF` or `SF`. Lag is a whole number of days; negative means lead.
+- Status is one of `Not started`, `In progress`, `Blocked`, `Completed`. Priority is `Urgent`, `Important`, `Medium` or `Low`. Milestone is `Yes` or `No`.
+- Whenever a start, end or due date changes, add a Change log row with the old value, new value, time, `Claude` as Changed by, and the reason.
+- Set Baseline start and Baseline end when a task is first created, and leave them alone afterwards unless asked to re-baseline.
+- When changing several tasks or plans at once, list the changes and wait for approval first.
+
+## Files
+
+| File | What it is |
+| --- | --- |
+| `index.html` | Page shell |
+| `config.js` | Client ID, spreadsheet ID, your name |
+| `core.js` | Dates, scheduling, critical path and the discrepancy checks (no browser code) |
+| `app.js` | Google sign-in, Sheets sync and all the views |
+| `styles.css` | Styling |
+| `tests/core.test.js` | Tests for the scheduling logic: `node tests/core.test.js` |
