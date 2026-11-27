@@ -284,7 +284,8 @@
         <label class="check"><input type="checkbox" data-change="archived" ${S.showArchived ? 'checked' : ''}> Show archived</label>
         <button class="btn primary" data-action="new-plan">+ New plan</button></div>
       ${cards ? `<div class="plan-grid">${cards}</div>` : `<div class="empty"><p>No plans yet.</p><button class="btn primary" data-action="new-plan">Create your first plan</button></div>`}
-    </div>`;
+    </div>
+    <div class="mbar"><button class="btn primary big" data-action="new-plan">+ New plan</button><button class="btn" data-action="more">More</button></div>`;
   }
 
   function renderPlan() {
@@ -309,10 +310,11 @@
         <div><h1>${esc(p['Plan name'] || 'Untitled plan')} <span class="chip s-${slug(p.Status || 'Active')}">${esc(p.Status || 'Active')}</span></h1>
           ${p.Description ? `<p class="muted">${esc(p.Description)}</p>` : ''}</div>
         <div class="spacer"></div>
+        <span class="desk-actions">
         <button class="btn primary" data-action="new-task">+ Add task</button>
         <button class="btn" data-action="check-schedule">Check schedule${props.length ? ` <b class="count warn">${props.length}</b>` : ''}</button>
         <button class="btn" data-action="baseline">Set baseline</button>
-        <button class="btn" data-action="edit-plan">Edit plan</button>
+        <button class="btn" data-action="edit-plan">Edit plan</button></span>
       </div>
       <div class="metrics">
         <div class="metric"><span>Progress</span><b>${sm.pct.toFixed(0)}%</b><div class="bar"><span style="width:${sm.pct.toFixed(0)}%"></span></div></div>
@@ -324,7 +326,10 @@
       </div>
       <nav class="tabs">${tabs}</nav>
       <section class="view">${body}</section>
-    </div>`;
+    </div>
+    <div class="mbar"><button class="btn primary big" data-action="new-task">+ Add task</button>
+      <button class="btn" data-action="check-schedule">Schedule${props.length ? ` <b class="count warn">${props.length}</b>` : ''}</button>
+      <button class="btn" data-action="more">More</button></div>`;
   }
 
   function issueCounts(iss) {
@@ -434,7 +439,9 @@
       const x1 = fromEnd ? X(pa.e + 1) : X(pa.s);
       const x2 = toStart ? X(pb.s) : X(pb.e + 1);
       const bad = pb.s < C.minStart(d, pa, pb);
-      arrows += `<path d="${C.arrowPath(x1, ya, fromEnd ? 1 : -1, x2, yb, toStart ? 1 : -1, RH)}" class="g-arrow${bad ? ' bad' : ''}" marker-end="url(#${bad ? 'ahb' : 'ah'})"><title>${esc(C.TYPE_NAMES[type])}${C.lagOf(d) ? `, lag ${C.lagOf(d)}d` : ''}</title></path>`;
+      const pd = C.arrowPath(x1, ya, fromEnd ? 1 : -1, x2, yb, toStart ? 1 : -1, RH);
+      arrows += `<path d="${pd}" class="g-arrow${bad ? ' bad' : ''}" marker-end="url(#${bad ? 'ahb' : 'ah'})"/>
+        <path d="${pd}" class="g-arrow-hit" data-action="edit-dep" data-id="${esc(d['Dependency ID'])}"><title>${esc(C.TYPE_NAMES[type])}${C.lagOf(d) ? `, lag ${C.lagOf(d)}d` : ''}. Tap to edit or remove.</title></path>`;
     }
 
     // bars
@@ -454,26 +461,36 @@
       const bx = X(x.s), bw = Math.max(px, (x.e - x.s + 1) * px);
       const crit = m.critical.has(id);
       const cls = C.isDone(t) ? 'done' : crit ? 'crit' : '';
+      const cy = y + RH / 2;
+      let hs = bx, he = bx + bw;
       if (C.isYes(t.Milestone)) {
-        const cx = bx + px / 2, cy = y + RH / 2;
-        bars += `<path d="M${cx},${cy - 8}L${cx + 8},${cy}L${cx},${cy + 8}L${cx - 8},${cy}Z" class="g-ms ${cls}" data-action="open-task" data-id="${esc(id)}"><title>${esc(tip)}</title></path>`;
+        const cx = bx + px / 2;
+        hs = cx - 13; he = cx + 13;
+        bars += `<path d="M${cx},${cy - 8}L${cx + 8},${cy}L${cx},${cy + 8}L${cx - 8},${cy}Z" class="g-ms ${cls}" data-action="open-task" data-id="${esc(id)}" data-link="${esc(id)}"><title>${esc(tip)}</title></path>`;
       } else if (m.children.has(id)) {
         bars += `<path d="M${bx},${y + 10}h${bw}v10l-5,-4h${-(bw - 10)}l-5,4z" class="g-sum" data-action="open-task" data-id="${esc(id)}"><title>${esc(tip)}</title></path>`;
       } else {
-        bars += `<g data-action="open-task" data-id="${esc(id)}" class="g-task ${cls}"><title>${esc(tip)}</title>
+        bars += `<g data-action="open-task" data-id="${esc(id)}" data-link="${esc(id)}" class="g-task ${cls}"><title>${esc(tip)}</title>
           <rect x="${bx}" y="${y + 7}" width="${bw}" height="18" rx="4" class="g-bar"/>
           <rect x="${bx}" y="${y + 7}" width="${bw * x.pct / 100}" height="18" rx="4" class="g-prog"/></g>`;
       }
-      if (t.Owner) bars += `<text x="${bx + bw + 14}" y="${y + 21}" class="g-label">${esc(t.Owner)}</text>`;
+      if (t.Owner) bars += `<text x="${he + 12}" y="${y + 21}" class="g-label">${esc(t.Owner)}</text>`;
+      // Link handles: drag from one of these dots to another bar to add a dependency.
+      if (!m.children.has(id)) {
+        for (const [side, hx] of [['start', hs], ['end', he]]) {
+          bars += `<g class="g-handle" data-handle="${side}" data-id="${esc(id)}"><circle cx="${hx}" cy="${cy}" r="13" class="g-hhit"/><circle cx="${hx}" cy="${cy}" r="4.5" class="g-hdot"/><title>Drag to another task to link from its ${side}</title></g>`;
+        }
+      }
     });
 
     const left = rows.map(({ t, depth }) => `<div class="g-row${m.children.has(t['Task ID']) ? ' sum' : ''}${m.critical.has(t['Task ID']) ? ' crit' : ''}" style="padding-left:${10 + depth * 16}px" data-action="open-task" data-id="${esc(t['Task ID'])}" title="${esc(t['Task name'])}">${C.isYes(t.Milestone) ? '◆ ' : ''}${esc(t['Task name'] || '(no name)')}</div>`).join('');
 
     return `<div class="toolbar"><span class="muted">Zoom</span>
         ${['day', 'week', 'month'].map(z => `<button class="btn sm${S.zoom === z ? ' on' : ''}" data-action="zoom" data-zoom="${z}">${z[0].toUpperCase() + z.slice(1)}</button>`).join('')}
+        <span class="muted small hint">Drag from a dot on one bar onto another bar to link them. Tap an arrow to edit or remove it.</span>
         <span class="legend"><i class="lg-bar"></i>Task <i class="lg-crit"></i>Critical path <i class="lg-base"></i>Baseline <i class="lg-due"></i>Due date <i class="lg-today"></i>Today</span></div>
       <div class="gantt"><div class="g-left"><div class="g-lhead" style="height:${HEAD}px">Task</div>${left}</div>
-        <svg class="g-chart" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">
+        <svg class="g-chart" id="g-svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">
           <defs><marker id="ah" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L8,4L0,8z" class="g-ahead"/></marker>
           <marker id="ahb" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L8,4L0,8z" class="g-ahead bad"/></marker></defs>
           ${g}${arrows}${bars}</svg></div>`;
@@ -571,6 +588,18 @@
       </form>
       ${depHtml}${comHtml}${histHtml}`;
     $('#task-form').onsubmit = e => { e.preventDefault(); saveTask(e.target); };
+    // Due date follows the end date unless you've set a different one.
+    const fEnd = $('#task-form [name=end]'), fDue = $('#task-form [name=due]'), fStart = $('#task-form [name=start]'), fMs = $('#task-form [name=milestone]');
+    let lastEnd = fEnd.value;
+    const syncDue = () => {
+      const end = fMs.checked ? (fStart.value || fEnd.value) : fEnd.value;
+      if (!fDue.value || fDue.value === lastEnd) fDue.value = end;
+      lastEnd = end;
+    };
+    fEnd.addEventListener('input', syncDue);
+    fEnd.addEventListener('change', syncDue);
+    fStart.addEventListener('change', () => { if (fMs.checked) syncDue(); });
+    fMs.addEventListener('change', syncDue);
   }
 
   async function saveTask(f) {
@@ -589,6 +618,7 @@
     t['Parent task ID'] = get('parent'); t['Effort (hours)'] = get('effort'); t.Notes = get('notes');
     if (t.Milestone === 'Yes' && t['Start date']) t['End date'] = t['Start date'];
     if (t.Milestone === 'Yes' && !t['Start date'] && t['End date']) t['Start date'] = t['End date'];
+    if (isNew && !t['Due date'] && t['End date']) t['Due date'] = t['End date'];
     const s = C.dnum(t['Start date']), e = C.dnum(t['End date']);
     if (s != null && e != null && e < s) return toast('The end date is before the start date.', true);
     let pct = get('pct') === '' ? 0 : Math.max(0, Math.min(100, Number(get('pct')) || 0));
@@ -641,7 +671,7 @@
     if (f) f.onsubmit = async e => {
       e.preventDefault();
       if (e.submitter && e.submitter.value === 'cancel') { d.close(); return; }
-      try { const keep = await onSubmit(new FormData(f), f); if (keep !== false) d.close(); } catch (err) { toast(err.message, true); }
+      try { const keep = await onSubmit(new FormData(f), f, e.submitter); if (keep !== false) d.close(); } catch (err) { toast(err.message, true); }
     };
   }
 
@@ -706,12 +736,105 @@
       });
   }
 
+  async function addDependency(pred, succ, type, lag) {
+    const m = S.m;
+    if (pred === succ) return;
+    const name = id => (task(id) || {})['Task name'] || id;
+    if ((m.succ.get(pred) || []).some(d => d['Successor task ID'] === succ)) { toast(`"${name(succ)}" is already linked to "${name(pred)}".`, true); return; }
+    if (C.createsCycle(m, pred, succ)) { toast('That link would create a circular dependency.', true); return; }
+    const d = { 'Dependency ID': newId('Dependencies'), 'Predecessor task ID': pred, 'Successor task ID': succ, 'Type (FS/SS/FF/SF)': type, 'Lag (days)': lag || 0 };
+    if (await save(() => appendRows('Dependencies', [d]), `Linked: ${name(pred)} → ${name(succ)} (${C.TYPE_NAMES[type].toLowerCase()})`)) {
+      const props = C.proposals(S.m);
+      if (props.length) scheduleDialog(props, 'This link means some tasks now start too early.');
+    }
+  }
+
+  function depDialog(depId) {
+    const d = S.rows.Dependencies.find(x => x['Dependency ID'] === depId);
+    if (!d) return;
+    const a = task(d['Predecessor task ID']) || {}, b = task(d['Successor task ID']) || {};
+    openDialog(`<form class="dlg"><h2>Dependency</h2>
+      <p><b>${esc(b['Task name'])}</b> depends on <b>${esc(a['Task name'])}</b></p>
+      <div class="row2"><label class="fld"><span>Type</span><select name="type">${Object.entries(C.TYPE_NAMES).map(([k, v]) => opt(k, C.depType(d), v)).join('')}</select></label>
+        <label class="fld"><span>Lag in days (negative = lead)</span><input type="number" step="1" name="lag" value="${esc(C.lagOf(d))}"></label></div>
+      <div class="dlg-actions"><button class="btn danger" value="remove" formnovalidate style="margin-right:auto">Remove link</button>
+        <button class="btn" value="cancel" formnovalidate>Cancel</button><button class="btn primary" value="save">Save</button></div></form>`,
+      async (fd, f, submitter) => {
+        if (submitter && submitter.value === 'remove') { await save(() => deleteRows('Dependencies', [d]), 'Link removed'); return; }
+        const o = Object.assign({}, d, { 'Type (FS/SS/FF/SF)': fd.get('type'), 'Lag (days)': Number(fd.get('lag')) || 0 });
+        if (await save(() => updateRows('Dependencies', [o]), 'Dependency updated')) {
+          const props = C.proposals(S.m);
+          if (props.length) scheduleDialog(props, 'This change means some tasks now start too early.');
+        }
+      });
+  }
+
+  // ---------- Gantt drag-to-link ----------
+  let link = null, suppressClick = 0;
+  const svgPoint = (svg, e) => { const r = svg.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+  document.addEventListener('pointerdown', e => {
+    const h = e.target.closest && e.target.closest('.g-handle');
+    if (!h || e.button > 0) return;
+    e.preventDefault();
+    const svg = $('#g-svg');
+    const dot = h.querySelector('.g-hdot');
+    const x0 = +dot.getAttribute('cx'), y0 = +dot.getAttribute('cy');
+    const line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+    line.setAttribute('class', 'g-temp');
+    line.setAttribute('x1', x0); line.setAttribute('y1', y0); line.setAttribute('x2', x0); line.setAttribute('y2', y0);
+    svg.appendChild(line);
+    svg.classList.add('linking');
+    link = { from: h.dataset.id, side: h.dataset.handle, line, svg, target: null };
+  });
+  document.addEventListener('pointermove', e => {
+    if (!link) return;
+    e.preventDefault();
+    // Scroll the chart when dragging near its edges.
+    const box = link.svg.closest('.gantt');
+    const r = box.getBoundingClientRect(), leftW = (box.querySelector('.g-left') || {}).offsetWidth || 0;
+    if (e.clientX > r.right - 36) box.scrollLeft += 14;
+    else if (e.clientX < r.left + leftW + 36) box.scrollLeft -= 14;
+    if (e.clientY > r.bottom - 30) box.scrollTop += 10;
+    else if (e.clientY < r.top + 50) box.scrollTop -= 10;
+    const [x, y] = svgPoint(link.svg, e);
+    link.line.setAttribute('x2', x); link.line.setAttribute('y2', y);
+    const el = document.elementFromPoint(e.clientX, e.clientY);
+    const tgt = el && (el.closest('.g-handle') || el.closest('[data-link]'));
+    const tid = tgt && (tgt.dataset.id || tgt.dataset.link);
+    $$('.g-target', link.svg).forEach(n => n.classList.remove('g-target'));
+    if (tgt && tid !== link.from) { tgt.classList.add('g-target'); link.line.classList.add('ok'); } else link.line.classList.remove('ok');
+  }, { passive: false });
+  const endLink = e => {
+    if (!link) return;
+    const L = link; link = null;
+    L.line.remove(); L.svg.classList.remove('linking');
+    $$('.g-target', L.svg).forEach(n => n.classList.remove('g-target'));
+    suppressClick = Date.now();
+    if (e.type === 'pointercancel') return;
+    const el = document.elementFromPoint(e.clientX, e.clientY);
+    const h = el && el.closest('.g-handle');
+    const bar = el && el.closest('[data-link]');
+    const to = h ? h.dataset.id : bar ? bar.dataset.link : null;
+    if (!to || to === L.from) return;
+    const toSide = h ? h.dataset.handle : 'start';
+    const type = (L.side === 'end' ? 'F' : 'S') + (toSide === 'start' ? 'S' : 'F');
+    addDependency(L.from, to, type, 0);
+  };
+  // On phones, stop the drag from scrolling the chart instead.
+  document.addEventListener('touchstart', e => { if (e.target.closest && e.target.closest('.g-handle')) e.preventDefault(); }, { passive: false });
+  document.addEventListener('touchmove', e => { if (link) e.preventDefault(); }, { passive: false });
+  document.addEventListener('pointerup', endLink);
+  document.addEventListener('pointercancel', endLink);
+  // Ignore the click that follows a drag.
+  document.addEventListener('click', e => { if (Date.now() - suppressClick < 300) { e.stopPropagation(); e.preventDefault(); } }, true);
+
   // ---------- events ----------
   document.addEventListener('click', async e => {
     const el = e.target.closest('[data-action]');
     if (!el) return;
     const a = el.dataset.action;
     const id = el.dataset.id;
+    if (el.dataset.closedlg && $('#dlg').open) $('#dlg').close();
     switch (a) {
       case 'home': S.planId = null; closePanel(); render(); break;
       case 'open-plan': S.planId = id; S.view = 'grid'; render(); break;
@@ -738,14 +861,19 @@
       case 'add-dep': {
         const pred = $('#dep-pred').value;
         if (!pred) { toast('Pick a predecessor first.', true); break; }
-        if (C.createsCycle(S.m, pred, S.panelTask)) { toast('That link would create a circular dependency.', true); break; }
-        const d = { 'Dependency ID': newId('Dependencies'), 'Predecessor task ID': pred, 'Successor task ID': S.panelTask, 'Type (FS/SS/FF/SF)': $('#dep-type').value, 'Lag (days)': Number($('#dep-lag').value) || 0 };
-        if (await save(() => appendRows('Dependencies', [d]), 'Dependency added')) {
-          const props = C.proposals(S.m);
-          if (props.length) scheduleDialog(props, 'This link means some tasks now start too early.');
-        }
+        await addDependency(pred, S.panelTask, $('#dep-type').value, Number($('#dep-lag').value) || 0);
         break;
       }
+      case 'edit-dep': depDialog(id); break;
+      case 'more':
+        openDialog(`<form class="dlg menu"><h2>More</h2>
+          ${S.planId ? `<button type="button" class="btn" data-action="edit-plan" data-closedlg="1">Edit plan</button>
+          <button type="button" class="btn" data-action="baseline" data-closedlg="1">Set baseline</button>` : ''}
+          <button type="button" class="btn" data-action="people" data-closedlg="1">People</button>
+          <button type="button" class="btn" data-action="refresh" data-closedlg="1">↻ Refresh from sheet</button>
+          <button type="button" class="btn" data-action="signout" data-closedlg="1">Sign out</button>
+          <div class="dlg-actions"><button class="btn" value="cancel" formnovalidate>Close</button></div></form>`, () => {});
+        break;
       case 'del-dep': {
         const d = S.rows.Dependencies.find(x => x['Dependency ID'] === id);
         if (d) await save(() => deleteRows('Dependencies', [d]), 'Dependency removed');
