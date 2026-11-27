@@ -20,7 +20,8 @@ Scheduling uses calendar days. Weekends are shaded in the day view but are not s
 ## How access is protected
 
 - The site contains code only. Your plans live in the **Planner App Data** Google Sheet in your own Drive.
-- Signing in gives the page a short-lived Google token (about an hour) that stays in memory. Nothing is saved in the browser.
+- Signing in gives the page a short-lived Google token (about an hour). It is kept in this browser's local storage so reloading doesn't sign you out, and it is renewed on your next tap before it runs out. If it does run out, a **Reconnect** bar appears and any save you were making carries on once you tap it. **Sign out** deletes the stored token. No plan data is stored in the browser.
+- Because the token lives in the browser, use **Sign out** on shared or borrowed computers.
 - The OAuth app is kept in **Testing** mode with you as the only test user, so nobody else can sign in to it. Even if someone could, the sheet is shared with nobody else, so Google would refuse them.
 - Never commit secrets. The client ID and spreadsheet ID in `config.js` are not secrets.
 

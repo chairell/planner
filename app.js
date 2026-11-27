@@ -55,15 +55,47 @@
   }
 
   // ---------- Google sign-in ----------
-  let token = null, tokenExp = 0, tokenClient = null, pending = null;
+  // Google gives a browser app an access token that lasts about an hour and no
+  // refresh token. To keep you signed in, the token is kept in this browser,
+  // renewed on your next tap before it runs out, and if it does run out the app
+  // asks you to reconnect in place instead of signing you out.
+  const AUTH_KEY = 'planner.auth';
+  const RENEW_BEFORE = 10 * 60 * 1000;
+  let token = null, tokenExp = 0, tokenClient = null, pending = null, hint = '';
+  let waiters = [];
+  const store = {
+    get() { try { return JSON.parse(localStorage.getItem(AUTH_KEY) || 'null'); } catch (_) { return null; } },
+    set(v) { try { localStorage.setItem(AUTH_KEY, JSON.stringify(v)); } catch (_) { /* private mode */ } },
+    clear() { try { localStorage.removeItem(AUTH_KEY); } catch (_) { /* ignore */ } }
+  };
+  (() => {
+    const a = store.get();
+    if (!a) return;
+    hint = a.hint || '';
+    if (a.token && a.exp > Date.now() + 5000) { token = a.token; tokenExp = a.exp; }
+  })();
+  const tokenValid = () => !!token && Date.now() < tokenExp;
+  const persist = () => store.set({ token, exp: tokenExp, hint });
 
   function setSigninMsg(t) { $('#signin-msg').textContent = t; }
   function showSignin(msg) {
     $('#signin').hidden = false;
     $('#app').hidden = true;
     $('#panel').hidden = true;
+    $('#reconnect').hidden = true;
     if (msg) setSigninMsg(msg);
+    $('#signin-btn').textContent = hint ? `Continue as ${hint}` : 'Sign in with Google';
   }
+  function showReconnect() {
+    if ($('#app').hidden) return;
+    const bar = $('#reconnect');
+    // An open dialog blocks taps everywhere else, so show the bar inside it.
+    const host = $('#dlg').open ? $('#dlg') : document.body;
+    if (bar.parentNode !== host) host.appendChild(bar);
+    bar.hidden = false;
+    $('#reconnect-btn').disabled = !tokenClient;
+  }
+  $('#dlg').addEventListener('close', () => { const bar = $('#reconnect'); if (bar.parentNode !== document.body) document.body.appendChild(bar); });
 
   function gisReady() {
     if (!CFG.CLIENT_ID || CFG.CLIENT_ID.startsWith('YOUR_')) {
@@ -73,37 +105,61 @@
     if (!CFG.SPREADSHEET_ID) { setSigninMsg('Add your spreadsheet ID to config.js.'); return; }
     tokenClient = google.accounts.oauth2.initTokenClient({
       client_id: CFG.CLIENT_ID,
-      scope: SCOPE,
+      scope: SCOPE + ' openid email',
+      login_hint: hint || undefined,
       callback: r => {
         const p = pending; pending = null;
         if (r.error) { if (p) p.rej(new Error(r.error_description || r.error)); return; }
         token = r.access_token;
         tokenExp = Date.now() + (Number(r.expires_in || 3600) - 120) * 1000;
+        persist();
+        $('#reconnect').hidden = true;
+        const w = waiters; waiters = [];
+        w.forEach(f => f(token));
+        if (!hint) rememberAccount();
         if (p) p.res(token);
       },
       error_callback: e => {
         const p = pending; pending = null;
-        if (p) p.rej(new Error(e && e.type === 'popup_closed' ? 'Sign-in window was closed.' : (e && (e.message || e.type)) || 'Sign-in failed.'));
+        const msg = e && e.type === 'popup_closed' ? 'The Google window was closed.'
+          : e && e.type === 'popup_failed_to_open' ? 'Your browser blocked the Google window. Allow pop-ups for this site.'
+          : (e && (e.message || e.type)) || 'Sign-in failed.';
+        if (p) p.rej(new Error(msg));
       }
     });
     $('#signin-btn').disabled = false;
+    $('#reconnect-btn').disabled = false;
+  }
+  async function rememberAccount() {
+    try {
+      const r = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', { headers: { Authorization: 'Bearer ' + token } });
+      if (r.ok) { const j = await r.json(); if (j.email) { hint = j.email; persist(); } }
+    } catch (_) { /* not needed to work */ }
   }
   function requestToken() {
-    return new Promise((res, rej) => { pending = { res, rej }; tokenClient.requestAccessToken({ prompt: '' }); });
+    if (!tokenClient) return Promise.reject(new Error('Google sign-in is still loading. Try again in a moment.'));
+    if (pending) return new Promise((res, rej) => { const p = pending; pending = { res: t => { p.res(t); res(t); }, rej: e => { p.rej(e); rej(e); } }; });
+    return new Promise((res, rej) => {
+      pending = { res, rej };
+      const o = { prompt: '' };
+      if (hint) { o.login_hint = hint; o.hint = hint; }
+      tokenClient.requestAccessToken(o);
+    });
   }
+  // Resolves with a valid token, waiting for you to reconnect if it has run out.
   function ensureToken() {
-    if (token && Date.now() < tokenExp) return token;
+    if (tokenValid()) return Promise.resolve(token);
     token = null;
-    showSignin('Your session has expired. Sign in again to continue.');
-    throw new Error('Session expired');
+    showReconnect();
+    return new Promise(res => waiters.push(res));
   }
 
-  async function api(url, opts = {}) {
-    const t = ensureToken();
+  async function api(url, opts = {}, retried) {
+    const t = await ensureToken();
     const r = await fetch(url, Object.assign({}, opts, {
       headers: Object.assign({ Authorization: 'Bearer ' + t, 'Content-Type': 'application/json' }, opts.headers || {})
     }));
-    if (r.status === 401) { token = null; showSignin('Your session has expired. Sign in again to continue.'); throw new Error('Session expired'); }
+    if (r.status === 401 && !retried) { token = null; tokenExp = 0; persist(); return api(url, opts, true); }
     if (!r.ok) {
       let msg = r.statusText;
       try { const j = await r.json(); msg = (j.error && j.error.message) || msg; } catch (_) { /* ignore */ }
@@ -112,6 +168,15 @@
     }
     return r.status === 204 ? {} : r.json();
   }
+
+  // Renew quietly on a tap shortly before the token runs out (browsers only let
+  // the Google window open in response to a tap or click).
+  document.addEventListener('click', e => {
+    if (!tokenClient || pending || !token || $('#app').hidden) return;
+    if (e.target.closest && e.target.closest('#signin-btn, #reconnect-btn')) return;
+    if (tokenExp - Date.now() < RENEW_BEFORE) requestToken().catch(() => {});
+  }, true);
+  setInterval(() => { if (!$('#app').hidden && token && !tokenValid()) { token = null; showReconnect(); } }, 30000);
 
   // ---------- Sheets data layer ----------
   function fromCell(h, v) {
@@ -932,8 +997,9 @@
       case 'check-schedule': scheduleDialog(C.proposals(S.m)); break;
       case 'refresh': try { await loadAll(); render(); toast('Up to date'); } catch (err) { toast(err.message, true); } break;
       case 'signout':
-        if (token && google.accounts.oauth2.revoke) google.accounts.oauth2.revoke(token, () => {});
-        token = null; S.rows = {}; closePanel(); showSignin('Signed out.'); $('#main').innerHTML = ''; break;
+        if (token && window.google && google.accounts.oauth2.revoke) google.accounts.oauth2.revoke(token, () => {});
+        token = null; tokenExp = 0; hint = ''; store.clear(); waiters = [];
+        S.rows = {}; closePanel(); showSignin('Signed out.'); $('#main').innerHTML = ''; break;
       case 'baseline': {
         const tasks = S.m.tasks.filter(t => !S.m.children.has(t['Task ID']));
         if (!tasks.length || !confirm('Set the baseline for every task in this plan to its current dates?')) break;
@@ -1035,28 +1101,48 @@
 
   // Pick up changes Claude made in the sheet when you come back to the tab.
   window.addEventListener('focus', async () => {
-    if (!token || Date.now() >= tokenExp || Date.now() - S.loadedAt < 60000) return;
+    if ($('#app').hidden) return;
+    if (!tokenValid()) { showReconnect(); return; }
+    if (Date.now() - S.loadedAt < 60000) return;
     if (!$('#panel').hidden || $('#dlg').open) return;
     try { await loadAll(); render(); } catch (_) { /* shown on next action */ }
   });
+
+  async function openApp() {
+    await loadAll();
+    $('#signin').hidden = true;
+    $('#app').hidden = false;
+    readHash();
+    render();
+  }
 
   $('#signin-btn').addEventListener('click', async () => {
     try {
       $('#signin-btn').disabled = true;
       setSigninMsg('Signing in…');
       await requestToken();
-      await loadAll();
-      $('#signin').hidden = true;
-      $('#app').hidden = false;
-      readHash();
-      render();
+      await openApp();
     } catch (e) {
       setSigninMsg(e.message);
     } finally {
       $('#signin-btn').disabled = false;
     }
   });
+  $('#reconnect-btn').addEventListener('click', () => {
+    requestToken().catch(e => toast(e.message, true));
+  });
 
   if (window.google && google.accounts && google.accounts.oauth2) gisReady();
   else window.__gisLoaded = gisReady;
+
+  // Still signed in from last time: go straight in.
+  if (tokenValid()) {
+    $('#signin').hidden = true;
+    $('#app').hidden = false;
+    setStatus('Loading…');
+    openApp().catch(e => { showSignin(e.message); });
+  } else {
+    showSignin(hint ? 'Welcome back. Tap to continue.' : '');
+    if (!hint) setSigninMsg('Sign in with Google to open your plans.');
+  }
 })();

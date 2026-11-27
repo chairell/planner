@@ -232,6 +232,7 @@ dialog:has(.dlg.wide) { width: min(600px, 94vw); }
 .owner-row select { flex: 1; }
 #owner-new { margin-top: 6px; }
 
+.reconnect { position: fixed; top: 10px; left: 50%; transform: translateX(-50%); z-index: 40; display: flex; align-items: center; gap: 12px; background: #fff8e6; border: 1px solid #f1d48a; color: #6b4e00; padding: 8px 10px 8px 14px; border-radius: 10px; box-shadow: var(--shadow); max-width: 94vw; }
 .toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: #1d2330; color: #fff; padding: 10px 16px; border-radius: 8px; z-index: 30; box-shadow: var(--shadow); max-width: 90vw; }
 .toast.bad { background: var(--crit); }
 
