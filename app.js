@@ -20,7 +20,7 @@
 
   const S = {
     rows: {}, headers: {}, sheetIds: {}, loadedAt: 0,
-    planId: null, view: 'grid', zoom: 'week', boardBy: 'Status',
+    planId: null, view: 'grid', zoom: 'week', boardBy: 'Status', collapsed: new Set(), newParent: '',
     hideDone: false, showArchived: false, panelTask: null, m: null
   };
 
@@ -340,22 +340,36 @@
     return c;
   }
 
+  // Rows to show, skipping the subtasks of collapsed parents.
+  function visibleRows(m) {
+    const hidden = t => {
+      let p = t['Parent task ID'], guard = 0;
+      while (p && m.byId.has(p) && guard++ < 50) { if (S.collapsed.has(p)) return true; p = m.byId.get(p)['Parent task ID']; }
+      return false;
+    };
+    return m.order.filter(({ t }) => !hidden(t));
+  }
+  const chevron = (m, id) => m.children.has(id)
+    ? `<button class="chev" data-action="toggle" data-id="${esc(id)}" title="${S.collapsed.has(id) ? 'Expand' : 'Collapse'}">${S.collapsed.has(id) ? '▸' : '▾'}</button>`
+    : '<span class="chev-sp"></span>';
+
   function viewGrid(m, iss) {
     const counts = issueCounts(iss);
-    const rows = m.order.filter(({ t }) => !S.hideDone || !C.isDone(t)).map(({ t, depth }) => {
+    const rows = visibleRows(m).filter(({ t }) => !S.hideDone || !C.isDone(t)).map(({ t, depth }) => {
       const id = t['Task ID'];
       const x = m.eff.get(id);
       const isSum = m.children.has(id);
       const ms = C.isYes(t.Milestone);
       const ic = counts.get(id);
       return `<tr data-action="open-task" data-id="${esc(id)}" data-name="${esc(String(t['Task name'] || '').toLowerCase())}" class="${isSum ? 'sum' : ''}${m.critical.has(id) ? ' crit' : ''}">
-        <td class="name" style="padding-left:${12 + depth * 20}px">${isSum ? '▾ ' : ''}${ms ? '<span class="dia">◆</span> ' : ''}${esc(t['Task name'] || '(no name)')}</td>
+        <td class="name" style="padding-left:${6 + depth * 20}px">${chevron(m, id)}${ms ? '<span class="dia">◆</span> ' : ''}${esc(t['Task name'] || '(no name)')}</td>
         <td>${esc(t.Bucket)}</td><td>${esc(t.Owner)}</td>
         <td>${esc(fmtN(x.s))}</td><td>${esc(fmtN(x.e))}</td><td>${esc(fmtDate(t['Due date']))}</td>
         <td>${isSum ? '' : `<span class="chip s-${slug(t.Status || 'Not started')}">${esc(t.Status || 'Not started')}</span>`}</td>
         <td><div class="bar sm"><span style="width:${x.pct.toFixed(0)}%"></span></div></td>
         <td>${isSum ? '' : `<span class="pri p-${slug(t.Priority)}">${esc(t.Priority)}</span>`}</td>
-        <td>${ic ? `<span class="flag ${ic.sev}" title="${esc(ic.msgs.join('\n'))}">${ic.n}</span>` : ''}</td>
+        <td class="row-end">${ic ? `<span class="flag ${ic.sev}" title="${esc(ic.msgs.join('\n'))}">${ic.n}</span>` : ''}
+          <span class="row-tools"><button class="icon" data-action="outdent" data-id="${esc(id)}" title="Outdent">⇤</button><button class="icon" data-action="indent" data-id="${esc(id)}" title="Indent under the task above">⇥</button><button class="icon" data-action="add-subtask" data-id="${esc(id)}" title="Add subtask">＋</button></span></td>
       </tr>`;
     }).join('');
     return `<div class="toolbar">
@@ -391,7 +405,7 @@
   }
 
   function viewGantt(m) {
-    const rows = m.order;
+    const rows = visibleRows(m);
     if (!rows.length) return `<div class="empty"><p>No tasks yet.</p><button class="btn primary" data-action="new-task">Add the first task</button></div>`;
     const RH = 34, HEAD = 46;
     const px = { day: 30, week: 12, month: 4 }[S.zoom];
@@ -433,7 +447,7 @@
     for (const d of m.deps) {
       const a = d['Predecessor task ID'], b = d['Successor task ID'];
       const pa = m.eff.get(a), pb = m.eff.get(b);
-      if (a === b || pa.s == null || pb.s == null) continue;
+      if (a === b || pa.s == null || pb.s == null || !idx.has(a) || !idx.has(b)) continue;
       const ya = HEAD + idx.get(a) * RH + RH / 2, yb = HEAD + idx.get(b) * RH + RH / 2;
       const type = C.depType(d);
       const fromEnd = type === 'FS' || type === 'FF';
@@ -485,7 +499,7 @@
       }
     });
 
-    const left = rows.map(({ t, depth }) => `<div class="g-row${m.children.has(t['Task ID']) ? ' sum' : ''}${m.critical.has(t['Task ID']) ? ' crit' : ''}" style="padding-left:${10 + depth * 16}px" data-action="open-task" data-id="${esc(t['Task ID'])}" title="${esc(t['Task name'])}">${C.isYes(t.Milestone) ? '◆ ' : ''}${esc(t['Task name'] || '(no name)')}</div>`).join('');
+    const left = rows.map(({ t, depth }) => `<div class="g-row${m.children.has(t['Task ID']) ? ' sum' : ''}${m.critical.has(t['Task ID']) ? ' crit' : ''}" style="padding-left:${4 + depth * 16}px" data-action="open-task" data-id="${esc(t['Task ID'])}" title="${esc(t['Task name'])}">${chevron(m, t['Task ID'])}${C.isYes(t.Milestone) ? '◆ ' : ''}${esc(t['Task name'] || '(no name)')}</div>`).join('');
 
     return `<div class="toolbar"><span class="muted">Zoom</span>
         ${['day', 'week', 'month'].map(z => `<button class="btn sm${S.zoom === z ? ' on' : ''}" data-action="zoom" data-zoom="${z}">${z[0].toUpperCase() + z.slice(1)}</button>`).join('')}
@@ -510,7 +524,7 @@
   }
 
   // ---------- task panel ----------
-  function openPanel(id) { S.panelTask = id; $('#panel').hidden = false; renderPanel(); }
+  function openPanel(id) { S.panelTask = id; S.freshPanel = true; $('#panel').hidden = false; renderPanel(); }
   function closePanel() { S.panelTask = null; $('#panel').hidden = true; $('#panel').innerHTML = ''; }
 
   function descendants(m, id) {
@@ -535,7 +549,7 @@
     S.freshPanel = false;
     const m = S.m || C.model(S.rows.Tasks, S.rows.Dependencies, S.planId);
     const isNew = S.panelTask === 'new';
-    const t = isNew ? { Status: 'Not started', Priority: 'Medium', '% complete': 0 } : task(S.panelTask);
+    const t = isNew ? { Status: 'Not started', Priority: 'Medium', '% complete': 0, 'Parent task ID': S.newParent || '' } : task(S.panelTask);
     const id = t['Task ID'];
     const isSum = !isNew && m.children.has(id);
     const blocked = isNew ? new Set() : descendants(m, id);
@@ -577,7 +591,7 @@
       </section>`;
     }
 
-    $('#panel').innerHTML = `<div class="p-head"><h2>${isNew ? 'New task' : 'Task'}</h2><button class="icon" data-action="close-panel" title="Close">✕</button></div>
+    $('#panel').innerHTML = `<div class="p-head"><h2>${isNew ? (t['Parent task ID'] && task(t['Parent task ID']) ? `New subtask of “${esc(task(t['Parent task ID'])['Task name'])}”` : 'New task') : 'Task'}</h2><button class="icon" data-action="close-panel" title="Close">✕</button></div>
       <form id="task-form" class="p-body" autocomplete="off" data-for="${esc(S.panelTask)}">
         <label class="fld"><span>Task name</span><input name="name" required value="${esc(t['Task name'])}"></label>
         <div class="row2"><label class="fld"><span>Bucket</span><input name="bucket" list="dl-buckets" value="${esc(t.Bucket)}"></label>
@@ -600,6 +614,10 @@
           <label class="check"><input type="checkbox" name="rebaseline"> Make these dates the new baseline</label>`}
         <div class="p-actions"><button class="btn primary" type="submit">${isNew ? 'Create task' : 'Save changes'}</button>
           ${isNew ? '' : '<button class="btn danger" type="button" data-action="del-task">Delete</button>'}</div>
+        ${isNew ? '' : `<div class="nest-tools"><span class="muted small">Nesting</span>
+          <button class="btn sm" type="button" data-action="add-subtask" data-id="${esc(id)}">＋ Subtask</button>
+          <button class="btn sm" type="button" data-action="indent" data-id="${esc(id)}">⇥ Indent</button>
+          <button class="btn sm" type="button" data-action="outdent" data-id="${esc(id)}">⇤ Outdent</button></div>`}
       </form>
       ${depHtml}${comHtml}${histHtml}`;
     $('#task-form').onsubmit = e => { e.preventDefault(); saveTask(e.target); };
@@ -674,7 +692,7 @@
       if (newPerson) await appendRows('People', [newPerson]);
     }, isNew ? 'Task created' : 'Saved');
     if (!ok) return;
-    if (isNew) openPanel(t['Task ID']);
+    if (isNew) { S.newParent = ''; openPanel(t['Task ID']); }
     const props = C.proposals(S.m || C.model(S.rows.Tasks, S.rows.Dependencies, S.planId));
     if (props.length) scheduleDialog(props, 'Some tasks now start before their dependencies allow.');
   }
@@ -772,6 +790,28 @@
         if (await save(() => appendRows('People', [o]), 'Added')) peopleDialog();
         return false;
       });
+  }
+
+  const parentIn = (m, t) => { const p = t['Parent task ID']; return p && m.byId.has(p) ? p : ''; };
+  async function nestTask(id, dir) {
+    const m = S.m, t = task(id);
+    if (!t) return;
+    let np;
+    if (dir === 'in') {
+      const p = parentIn(m, t);
+      const sibs = m.order.map(o => o.t).filter(x => parentIn(m, x) === p);
+      const i = sibs.findIndex(x => x['Task ID'] === id);
+      if (i <= 0) { toast('There is no task above at this level to nest under.', true); return; }
+      np = sibs[i - 1]['Task ID'];
+      S.collapsed.delete(np);
+    } else {
+      const p = parentIn(m, t);
+      if (!p) { toast('This task is already at the top level.', true); return; }
+      np = parentIn(m, task(p));
+    }
+    const o = Object.assign({}, t, { 'Parent task ID': np, 'Last updated': C.nowStamp() });
+    const label = np ? `Nested under “${task(np)['Task name']}”` : 'Moved to the top level';
+    await save(() => updateRows('Tasks', [o]), label);
   }
 
   async function addDependency(pred, succ, type, lag) {
@@ -880,7 +920,11 @@
       case 'zoom': S.zoom = el.dataset.zoom; render(); break;
       case 'new-plan': planDialog(null); break;
       case 'edit-plan': planDialog(plan()); break;
-      case 'new-task': openPanel('new'); break;
+      case 'new-task': S.newParent = ''; openPanel('new'); break;
+      case 'add-subtask': S.newParent = id; S.collapsed.delete(id); S.freshPanel = true; openPanel('new'); break;
+      case 'toggle': if (S.collapsed.has(id)) S.collapsed.delete(id); else S.collapsed.add(id); render(); break;
+      case 'indent': await nestTask(id, 'in'); break;
+      case 'outdent': await nestTask(id, 'out'); break;
       case 'open-task': openPanel(id); break;
       case 'close-panel': closePanel(); break;
       case 'del-task': deleteTask(); break;

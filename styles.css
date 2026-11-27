@@ -108,6 +108,16 @@ table.grid { width: 100%; border-collapse: collapse; }
 .flag.high { background: var(--crit); }
 .flag.medium { background: var(--warn); }
 
+.chev { border: 0; background: none; width: 20px; padding: 0; color: var(--muted); font-size: 12px; }
+.chev:hover { color: var(--accent); }
+.chev-sp { display: inline-block; width: 20px; }
+.row-end { position: relative; min-width: 40px; }
+.row-tools { display: none; position: absolute; right: 6px; top: 50%; transform: translateY(-50%); background: #fff; border: 1px solid var(--line); border-radius: 8px; box-shadow: var(--shadow); }
+.grid tbody tr:hover .row-tools { display: inline-flex; }
+.nest-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding-top: 4px; }
+.nest-tools .muted { margin-right: 4px; }
+@media (hover: none) { .row-tools { display: none !important; } }
+
 /* board */
 .board { display: flex; gap: 12px; overflow-x: auto; padding-bottom: 10px; align-items: flex-start; }
 .col { flex: 0 0 270px; background: #eceef2; border-radius: var(--radius); padding: 8px; min-height: 120px; }

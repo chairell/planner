@@ -329,16 +329,10 @@
   }
 
   // Elbow path for a dependency arrow. dirOut/dirIn: +1 = travelling right.
-  // Smooth curve that leaves and enters horizontally: an S when there is room,
-  // a C or U loop when it has to double back.
   function arrowPath(x1, y1, dirOut, x2, y2, dirIn, rowH) {
-    const f = n => Math.round(n * 10) / 10;
-    const G = 14; // clearance before turning
-    // Bars that nearly touch: a short S-curve reads better than a loop.
-    if (dirOut === dirIn && Math.abs(x2 - x1) < 2 * G && (x2 - x1) * dirOut > -G) {
-      const k = Math.max(12, Math.abs(y2 - y1) * 0.45);
-      return `M${f(x1)},${f(y1)}C${f(x1 + dirOut * k)},${f(y1)} ${f(x2 - dirIn * k)},${f(y2)} ${f(x2)},${f(y2)}`;
-    }
+    // Planner-style routing: leave the bar, turn with rounded corners, and make a
+    // tight U-turn along the row line when the arrow has to double back.
+    const G = 10; // clearance before turning
     const L = Math.max(dirOut > 0 ? x1 + G : -Infinity, dirIn < 0 ? x2 + G : -Infinity);
     const U = Math.min(dirOut < 0 ? x1 - G : Infinity, dirIn > 0 ? x2 - G : Infinity);
     let pts;
@@ -346,12 +340,12 @@
       const xm = isFinite(L) ? L : U;
       pts = [[x1, y1], [xm, y1], [xm, y2], [x2, y2]];
     } else {
-      // Double back in a U between the rows.
+      // Double back in a U just below (or above) the predecessor's row.
       const xa = x1 + dirOut * G, xb = x2 - dirIn * G;
-      const ym = y2 + (y2 > y1 ? -rowH / 2 : rowH / 2);
+      const ym = y1 + (y2 > y1 ? rowH / 2 : -rowH / 2); // turn on the row line next to the predecessor
       pts = [[x1, y1], [xa, y1], [xa, ym], [xb, ym], [xb, y2], [x2, y2]];
     }
-    return roundedPath(pts, 12);
+    return roundedPath(pts, 9);
   }
 
   // Polyline with each corner rounded off by up to R.
