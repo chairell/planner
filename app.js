@@ -7,9 +7,12 @@
   const SCOPE = 'https://www.googleapis.com/auth/spreadsheets';
   const BASE = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(CFG.SPREADSHEET_ID || '')}`;
   const TABS = ['Plans', 'Tasks', 'Dependencies', 'Change log', 'Comments', 'People'];
-  const ID_FIELD = { Plans: 'Plan ID', Tasks: 'Task ID', Dependencies: 'Dependency ID', 'Change log': 'Change ID', Comments: 'Comment ID', People: 'Person ID' };
-  const PREFIX = { Plans: 'P', Tasks: 'T', Dependencies: 'D', 'Change log': 'CH', Comments: 'CM', People: 'U' };
-  const DATE_FIELDS = new Set(['Start date', 'End date', 'Due date', 'Baseline start', 'Baseline end', 'Date created']);
+  const OPTIONAL_TABS = ['Holidays'];   // read when present; the app offers to create it
+  const HOLIDAY_HEADERS = ['Holiday ID', 'Date', 'Holiday', 'Type', 'Day off'];
+  const HOLIDAY_TYPES = ['Regular holiday', 'Special non-working day', 'Special working day', 'Company day off', 'Local holiday'];
+  const ID_FIELD = { Plans: 'Plan ID', Tasks: 'Task ID', Dependencies: 'Dependency ID', 'Change log': 'Change ID', Comments: 'Comment ID', People: 'Person ID', Holidays: 'Holiday ID' };
+  const PREFIX = { Plans: 'P', Tasks: 'T', Dependencies: 'D', 'Change log': 'CH', Comments: 'CM', People: 'U', Holidays: 'H' };
+  const DATE_FIELDS = new Set(['Start date', 'End date', 'Due date', 'Baseline start', 'Baseline end', 'Date created', 'Date']);
   const DATETIME_FIELDS = new Set(['Changed at', 'Date and time', 'Last updated']);
   const NUM_FIELDS = new Set(['% complete', 'Effort (hours)', 'Lag (days)', 'Duration (days)']);
   const STATUSES = ['Not started', 'In progress', 'Blocked', 'Completed'];
@@ -22,7 +25,7 @@
     rows: {}, headers: {}, sheetIds: {}, loadedAt: 0,
     planId: null, view: 'grid', zoom: 'week', boardBy: 'Status', collapsed: new Set(), newParent: '',
     hideDone: false, showArchived: false, panelTask: null, m: null,
-    cmd: '', cmdMsg: '', gpx: 12
+    cmd: '', cmdMsg: '', gpx: 12, cal: C.ALL_DAYS
   };
 
   // ---------- small helpers ----------
@@ -202,11 +205,13 @@
     for (const s of meta.sheets || []) S.sheetIds[s.properties.title] = s.properties.sheetId;
     const missing = TABS.filter(t => !(t in S.sheetIds));
     if (missing.length) throw new Error(`The sheet is missing these tabs: ${missing.join(', ')}`);
-    const q = TABS.map(t => 'ranges=' + encodeURIComponent(`'${t}'!A1:Z`)).join('&');
+    const tabs = TABS.concat(OPTIONAL_TABS.filter(t => t in S.sheetIds));
+    S.rows.Holidays = [];
+    const q = tabs.map(t => 'ranges=' + encodeURIComponent(`'${t}'!A1:Z`)).join('&');
     const res = await api(`${BASE}/values:batchGet?${q}&valueRenderOption=UNFORMATTED_VALUE&dateTimeRenderOption=SERIAL_NUMBER`);
     const fixes = {};
     res.valueRanges.forEach((vr, i) => {
-      const tab = TABS[i];
+      const tab = tabs[i];
       const vals = vr.values || [];
       const hdr = (vals[0] || []).map(h => String(h ?? '').trim());
       const idf = ID_FIELD[tab];
@@ -223,6 +228,7 @@
       }
       S.rows[tab] = list;
     });
+    S.cal = C.calendar(S.rows.Holidays);
     // Rows added by hand without an ID get one written back.
     for (const [tab, objs] of Object.entries(fixes)) {
       const col = colLetter(S.headers[tab].indexOf(ID_FIELD[tab]));
@@ -336,7 +342,7 @@
     $('#crumb').textContent = '';
     const plans = S.rows.Plans.filter(p => S.showArchived || String(p.Status).toLowerCase() !== 'archived');
     const cards = plans.map(p => {
-      const m = C.model(S.rows.Tasks, S.rows.Dependencies, p['Plan ID']);
+      const m = C.model(S.rows.Tasks, S.rows.Dependencies, p['Plan ID'], S.cal);
       const sm = C.summary(m);
       const hi = C.issues(m).filter(i => i.sev === 'high').length;
       return `<button class="plan-card" data-action="open-plan" data-id="${esc(p['Plan ID'])}">
@@ -358,7 +364,7 @@
 
   function renderPlan() {
     const p = plan();
-    const m = C.model(S.rows.Tasks, S.rows.Dependencies, p['Plan ID']);
+    const m = C.model(S.rows.Tasks, S.rows.Dependencies, p['Plan ID'], S.cal);
     S.m = m;
     const sm = C.summary(m);
     const iss = C.issues(m);
@@ -504,8 +510,11 @@
       const d = new Date(n * DAYMS);
       const dom = d.getUTCDate(), dow = d.getUTCDay();
       if (dom === 1 || n === min) g += `<text x="${X(n) + 4}" y="16" class="g-month">${esc(d.toLocaleDateString('en-PH', { timeZone: 'UTC', month: 'short', year: 'numeric' }))}</text><line x1="${X(n)}" y1="0" x2="${X(n)}" y2="${H}" class="g-mline"/>`;
+      if (S.zoom !== 'month' && !S.cal.isWork(n)) {
+        const hol = S.cal.holidays.has(n);
+        g += `<rect x="${X(n)}" y="${HEAD}" width="${px}" height="${H - HEAD}" class="g-wkend${hol ? ' g-hol' : ''}"><title>${esc(fmtN(n))}: ${esc(S.cal.name(n))}</title></rect>`;
+      }
       if (S.zoom === 'day') {
-        if (dow === 0 || dow === 6) g += `<rect x="${X(n)}" y="${HEAD}" width="${px}" height="${H - HEAD}" class="g-wkend"/>`;
         g += `<text x="${X(n) + px / 2}" y="38" class="g-day" text-anchor="middle">${dom}</text>`;
       } else if (S.zoom === 'week' && dow === 1) {
         g += `<line x1="${X(n)}" y1="${HEAD - 14}" x2="${X(n)}" y2="${H}" class="g-wline"/><text x="${X(n) + 3}" y="38" class="g-day">${dom}</text>`;
@@ -579,7 +588,7 @@
     return `<div class="toolbar"><span class="muted">Zoom</span>
         ${['day', 'week', 'month'].map(z => `<button class="btn sm${S.zoom === z ? ' on' : ''}" data-action="zoom" data-zoom="${z}">${z[0].toUpperCase() + z.slice(1)}</button>`).join('')}
         <span class="muted small hint">Drag a bar to move it and compare scenarios (on a phone, press and hold first). Drag from a dot onto another bar to link them. Tap an arrow to edit or remove it.</span>
-        <span class="legend"><i class="lg-bar"></i>Task <i class="lg-crit"></i>Critical path <i class="lg-base"></i>Baseline <i class="lg-due"></i>Due date <i class="lg-today"></i>Today</span></div>
+        <span class="legend"><i class="lg-bar"></i>Task <i class="lg-crit"></i>Critical path <i class="lg-base"></i>Baseline <i class="lg-due"></i>Due date <i class="lg-today"></i>Today <i class="lg-wk"></i>Weekend <i class="lg-hol"></i>Holiday</span></div>
       <div class="gantt"><div class="g-left"><div class="g-lhead" style="height:${HEAD}px">Task</div>${left}</div>
         <svg class="g-chart" id="g-svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">
           <defs><marker id="ah" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L8,4L0,8z" class="g-ahead"/></marker>
@@ -622,7 +631,7 @@
     const keep = prev && prev.dataset.for === String(S.panelTask) && !S.freshPanel
       ? $$('[name]', prev).map(el => [el.name, el.type === 'checkbox' ? el.checked : el.value]) : null;
     S.freshPanel = false;
-    const m = S.m || C.model(S.rows.Tasks, S.rows.Dependencies, S.planId);
+    const m = S.m || C.model(S.rows.Tasks, S.rows.Dependencies, S.planId, S.cal);
     const isNew = S.panelTask === 'new';
     const t = isNew ? { Status: 'Not started', Priority: 'Medium', '% complete': 0, 'Parent task ID': S.newParent || '' } : task(S.panelTask);
     const id = t['Task ID'];
@@ -675,9 +684,11 @@
             <input name="owner_new" id="owner-new" placeholder="First-name nickname" hidden></label></div>
         <datalist id="dl-buckets">${buckets.map(b => `<option value="${esc(b)}">`).join('')}</datalist>
         ${isSum ? `<p class="muted small">Summary task: dates and progress roll up from its subtasks (${esc(fmtN(m.eff.get(id).s))} → ${esc(fmtN(m.eff.get(id).e))}).</p>` : ''}
-        <div class="row3"><label class="fld"><span>Start</span><input type="date" name="start" value="${esc(t['Start date'])}"></label>
+        <div class="row4"><label class="fld"><span>Start</span><input type="date" name="start" value="${esc(t['Start date'])}"></label>
+          <label class="fld"><span>Duration (working days)</span><input type="number" name="dur" min="1" step="1" inputmode="numeric"></label>
           <label class="fld"><span>End</span><input type="date" name="end" value="${esc(t['End date'])}"></label>
           <label class="fld"><span>Due</span><input type="date" name="due" value="${esc(t['Due date'])}"></label></div>
+        <p class="muted small fld-hint" id="date-hint">Change the start or the duration and the end follows. Change the end and the duration updates. Weekends and holidays don't count.</p>
         <div class="row3"><label class="fld"><span>Status</span><select name="status">${STATUSES.map(s => opt(s, t.Status || 'Not started')).join('')}</select></label>
           <label class="fld"><span>% complete</span><input type="number" name="pct" min="0" max="100" step="5" value="${esc(t['% complete'] === '' ? 0 : t['% complete'])}"></label>
           <label class="fld"><span>Priority</span><select name="priority">${PRIORITIES.map(s => opt(s, t.Priority || 'Medium')).join('')}</select></label></div>
@@ -715,10 +726,65 @@
       if (!fDue.value || fDue.value === lastEnd) fDue.value = end;
       lastEnd = end;
     };
-    fEnd.addEventListener('input', syncDue);
-    fEnd.addEventListener('change', syncDue);
-    fStart.addEventListener('change', () => { if (fMs.checked) syncDue(); });
-    fMs.addEventListener('change', syncDue);
+    // Start, duration and end keep each other in step, counting working days only.
+    const fDur = $('#task-form [name=dur]'), hint = $('#date-hint');
+    const cal = S.cal;
+    const dn = v => C.dnum(v);
+    const iso = n => C.fromDnum(n);
+    const D = i => C.fromDnum(cal.date(i));          // working-day number -> ISO date
+    const W = n => cal.idx(n);                        // working day -> working-day number
+    const spanOf = () => { const a = dn(fStart.value), b = dn(fEnd.value); return a != null && b != null && b >= a ? Math.max(1, cal.count(a, b)) : null; };
+    const baseHint = hint.textContent;
+    const note = msg => { hint.textContent = msg || baseHint; hint.classList.toggle('warn', !!msg); };
+    // Move a date that falls on a day off to the next (start) or previous (end) working day.
+    const snap = (el, dir) => {
+      const n = dn(el.value);
+      if (n == null || cal.isWork(n)) return '';
+      const to = dir > 0 ? cal.next(n) : cal.prev(n);
+      el.value = iso(to);
+      return `${fmtN(n)} is ${/weekend/i.test(cal.name(n)) ? 'a weekend' : cal.name(n)}, so the ${dir > 0 ? 'start' : 'end'} moved to ${fmtN(to)}.`;
+    };
+    let dur = spanOf();
+    const showDur = () => { fDur.value = dur == null ? '' : dur; };
+    const lockMs = () => {
+      fDur.disabled = fMs.checked;
+      fEnd.disabled = fMs.checked;
+      if (fMs.checked) { dur = 1; if (fStart.value || fEnd.value) { fStart.value = fStart.value || fEnd.value; fEnd.value = fStart.value; } }
+      showDur();
+    };
+    const onStart = () => {
+      if (!fStart.value) { dur = spanOf(); showDur(); note(); return; }
+      const msg = snap(fStart, 1);
+      const a = dn(fStart.value);
+      if (fMs.checked) fEnd.value = fStart.value;
+      else if (dur != null) fEnd.value = D(W(a) + dur - 1);
+      else if (fEnd.value) dur = spanOf();
+      showDur(); syncDue(); note(msg);
+    };
+    const onEnd = () => {
+      if (!fEnd.value) { dur = null; showDur(); syncDue(); note(); return; }
+      const msg = snap(fEnd, -1);
+      const a = dn(fStart.value), b = dn(fEnd.value);
+      if (a == null) { if (dur != null) fStart.value = D(W(b) - dur + 1); }
+      else if (b < a) fStart.value = D(W(b) - (dur || 1) + 1);   // ending before it starts: keep the length, move the start back
+      else dur = spanOf();
+      showDur(); syncDue(); note(msg);
+    };
+    const onDur = () => {
+      const n = Math.floor(Number(fDur.value));
+      if (!(n >= 1)) return;
+      dur = n;
+      let msg = '';
+      if (fStart.value) { msg = snap(fStart, 1); fEnd.value = D(W(dn(fStart.value)) + n - 1); }
+      else if (fEnd.value) { msg = snap(fEnd, -1); fStart.value = D(W(dn(fEnd.value)) - n + 1); }
+      syncDue(); note(msg);
+    };
+    fStart.addEventListener('change', onStart);
+    fEnd.addEventListener('change', onEnd);
+    fDur.addEventListener('input', onDur);
+    fDur.addEventListener('change', () => { if (!(Number(fDur.value) >= 1)) showDur(); });
+    fMs.addEventListener('change', () => { lockMs(); syncDue(); });
+    lockMs();
   }
 
   async function saveTask(f) {
@@ -734,7 +800,7 @@
     t.Owner = get('owner') === '__new' ? get('owner_new') : get('owner');
     const newPerson = t.Owner && !S.rows.People.some(p => String(p.Nickname).toLowerCase() === t.Owner.toLowerCase())
       ? { 'Person ID': newId('People'), Nickname: t.Owner, Role: '' } : null;
-    t['Start date'] = get('start'); t['End date'] = get('end'); t['Due date'] = get('due');
+    t['Start date'] = get('start'); t['End date'] = String(f.elements.end.value || '').trim(); t['Due date'] = get('due');
     t.Status = get('status') || 'Not started'; t.Priority = get('priority');
     t.Milestone = fd.get('milestone') ? 'Yes' : 'No';
     t['Parent task ID'] = get('parent'); t['Effort (hours)'] = get('effort'); t.Notes = get('notes');
@@ -748,7 +814,7 @@
     else if (pct === 100) t.Status = 'Completed';
     else if (pct > 0 && t.Status === 'Not started') t.Status = 'In progress';
     t['% complete'] = pct;
-    t['Duration (days)'] = s != null && e != null ? e - s + 1 : '';
+    t['Duration (days)'] = s != null && e != null ? S.cal.count(s, e) : '';
     t['Last updated'] = C.nowStamp();
     if (fd.get('rebaseline') || (!t['Baseline start'] && !t['Baseline end'])) { t['Baseline start'] = t['Start date']; t['Baseline end'] = t['End date']; }
 
@@ -782,7 +848,7 @@
     }, isNew ? 'Task created' : 'Saved');
     if (!ok) return;
     if (isNew) { S.newParent = ''; openPanel(t['Task ID']); }
-    const props = C.proposals(S.m || C.model(S.rows.Tasks, S.rows.Dependencies, S.planId));
+    const props = C.proposals(S.m || C.model(S.rows.Tasks, S.rows.Dependencies, S.planId, S.cal));
     if (props.length) scheduleDialog(props, 'Some tasks now start before their dependencies allow.');
   }
 
@@ -840,7 +906,7 @@
     openDialog(`<form class="dlg wide"><h2>Reschedule to respect dependencies</h2>
       <p class="muted">${esc(intro || 'These tasks start before their dependencies allow.')} Tick the moves you approve. Durations stay the same.</p>
       <ul class="props">${props.map((p, i) => `<li><label class="check"><input type="checkbox" name="p${i}" checked>
-        <span><b>${esc(p.task['Task name'])}</b><br><span class="muted small">${esc(fmtN(p.oldS))} → ${esc(fmtN(p.oldE))} &nbsp;⇒&nbsp; <b>${esc(fmtN(p.newS))} → ${esc(fmtN(p.newE))}</b> (+${p.delta} day${p.delta > 1 ? 's' : ''})${p.because.length ? ` · waits for ${esc(p.because.join(', '))}` : ''}</span></span></label></li>`).join('')}</ul>
+        <span><b>${esc(p.task['Task name'])}</b><br><span class="muted small">${esc(fmtN(p.oldS))} → ${esc(fmtN(p.oldE))} &nbsp;⇒&nbsp; <b>${esc(fmtN(p.newS))} → ${esc(fmtN(p.newE))}</b> (+${p.delta} working day${p.delta > 1 ? 's' : ''})${p.because.length ? ` · waits for ${esc(p.because.join(', '))}` : ''}</span></span></label></li>`).join('')}</ul>
       <label class="fld"><span>Reason for the change log</span><input name="reason" value="Rescheduled to respect dependencies"></label>
       <div class="dlg-actions"><button class="btn" value="cancel" formnovalidate>Not now</button><button class="btn primary">Apply selected</button></div></form>`,
       async fd => {
@@ -885,7 +951,7 @@
     let g = '';
     for (let n = min; n <= max; n++) {
       const d = new Date(n * DAYMS);
-      if (C.isWeekend(n) && px >= 8) g += `<rect x="${X(n)}" y="${HEAD}" width="${px}" height="${H - HEAD}" class="sv-wk"/>`;
+      if (!S.cal.isWork(n) && px >= 5) g += `<rect x="${X(n)}" y="${HEAD}" width="${px}" height="${H - HEAD}" class="sv-wk${S.cal.holidays.has(n) ? ' sv-hol' : ''}"><title>${esc(S.cal.name(n))}</title></rect>`;
       const firstMon = min + ((8 - new Date(min * DAYMS).getUTCDay()) % 7);
       if (d.getUTCDay() === 1 || (n === min + 1 && (firstMon - n) * px > 56)) g += `<text x="${X(n) + 2}" y="14" class="sv-d">${esc(fmtN(n))}</text><line x1="${X(n)}" y1="${HEAD - 4}" x2="${X(n)}" y2="${H}" class="sv-l"/>`;
     }
@@ -917,7 +983,7 @@
     const conf = sc.conflicts.length ? `<div class="sc-warn"><b>${sc.conflicts.length} broken link${sc.conflicts.length > 1 ? 's' : ''}</b><ul>${sc.conflicts.map(c =>
       `<li>“${esc(c.succ['Task name'])}” would start ${dayWord(c.over)} before “${esc(c.pred['Task name'])}” allows (earliest ${esc(fmtN(c.earliest))})</li>`).join('')}</ul></div>` : '';
     const rows = sc.moves.map(x => `<tr${x.seed ? ' class="seed"' : ''}><td>${esc(x.task['Task name'])}</td><td>${esc(range(x.oldS, x.oldE))}</td><td><b>${esc(range(x.newS, x.newE))}</b></td>
-      <td>${x.newS !== x.oldS ? signed(x.newS - x.oldS) + 'd' : ''}${x.newDur !== x.oldDur ? ` <span class="warn">${x.oldDur}→${x.newDur} days</span>` : ''}</td></tr>`).join('');
+      <td>${x.newS !== x.oldS ? signed(S.cal.idx(S.cal.next(x.newS)) - S.cal.idx(S.cal.next(x.oldS))) + 'd' : ''}${x.newDur !== x.oldDur ? ` <span class="warn">${x.oldDur}→${x.newDur} days</span>` : ''}</td></tr>`).join('');
     return `${conf}<details class="sc-list"><summary>All ${sc.moves.length} date change${sc.moves.length === 1 ? '' : 's'}</summary>
       <table class="grid"><thead><tr><th>Task</th><th>Now</th><th>Scenario</th><th>Change</th></tr></thead><tbody>${rows}</tbody></table></details>`;
   }
@@ -925,8 +991,9 @@
   function scenarioCard(sc, i, on) {
     const L = 'ABCD'[i];
     const ms = sc.milestone;
-    const md = ms ? ms.new - ms.old : 0;
-    const fd = sc.finish.old != null && sc.finish.new != null ? sc.finish.new - sc.finish.old : 0;
+    const wd = (a, b) => (a == null || b == null ? 0 : S.cal.idx(S.cal.prev(b)) - S.cal.idx(S.cal.prev(a)));
+    const md = ms ? wd(ms.old, ms.new) : 0;
+    const fd = sc.finish.old != null && sc.finish.new != null ? wd(sc.finish.old, sc.finish.new) : 0;
     const stat = (k, v, cls) => `<div class="${cls || ''}"><dt>${k}</dt><dd>${v}</dd></div>`;
     return `<label class="sc-card${on ? ' on' : ''}${sc.feasible ? '' : ' off'}">
       <input type="radio" name="sc" value="${i}"${on ? ' checked' : ''}${sc.feasible ? '' : ' disabled'}>
@@ -937,7 +1004,6 @@
         ${stat('Finish', `${esc(fmtN(sc.finish.new))}${fd ? ` <span class="${fd > 0 ? 'bad' : 'good'}">${signed(fd)}d</span>` : ''}`)}
         ${stat('Tasks moved', sc.moves.length)}
         ${stat('Shortened', sc.shortened, sc.shortened ? 'warn' : '')}
-        ${stat('Weekend days', signed(sc.weekendDelta), sc.weekendDelta > 0 ? 'warn' : '')}
         ${stat('Broken links', sc.conflicts.length, sc.conflicts.length ? 'bad' : '')}
       </dl>
       ${sc.note ? `<div class="sc-note">${esc(isoToNice(sc.note))}</div>` : ''}
@@ -998,7 +1064,7 @@
       if (!isBase && old['Due date'] && old['Due date'] === old['End date']) t['Due date'] = C.isYes(t.Milestone) ? ns : ne;
       t['Start date'] = ns;
       t['End date'] = C.isYes(t.Milestone) ? ns : ne;
-      t['Duration (days)'] = C.dnum(t['End date']) - x.newS + 1;
+      t['Duration (days)'] = S.cal.count(x.newS, C.dnum(t['End date']));
       t['Last updated'] = C.nowStamp();
       for (const f of ['Start date', 'End date', 'Due date']) if ((old[f] || '') !== (t[f] || '')) logs.push(changeRow(t, f, old[f], t[f], reason));
       upd.push(t);
@@ -1041,7 +1107,7 @@
     lines.push(`Today is ${C.todayISO()}.`);
     if (t) lines.push(`I have the task "${t['Task name']}" (${t['Task ID']}) open: ${t['Start date'] || '?'} to ${t['End date'] || '?'}.`);
     lines.push('', text ? text : '[Type your request here]', '');
-    lines.push('If this changes dates, compare the options (slide what follows, push only what\'s needed, hold the launch, move only this task) with the effect on the launch and finish dates, and ask me which to apply before changing the sheet. Log every date change in the Change log tab with the reason.');
+    lines.push('If this changes dates, compare the options (slide what follows, push only what\'s needed, hold the launch, move only this task) with the effect on the launch and finish dates, and ask me which to apply before changing the sheet. Count durations and shifts in working days, skipping weekends and the days off in the Holidays tab. Log every date change in the Change log tab with the reason.');
     const prompt = lines.join('\n');
     const w = window.open('https://claude.ai/new?q=' + encodeURIComponent(prompt), '_blank');
     if (w) { try { w.opener = null; } catch (_) { /* ignore */ } }
@@ -1071,6 +1137,41 @@
         if (await save(() => appendRows('People', [o]), 'Added')) peopleDialog();
         return false;
       });
+  }
+
+  // ---------- holidays ----------
+  async function createHolidaysTab() {
+    await api(`${BASE}:batchUpdate`, { method: 'POST', body: JSON.stringify({ requests: [{ addSheet: { properties: { title: 'Holidays', gridProperties: { frozenRowCount: 1 } } } }] }) });
+    await api(`${BASE}/values/${encodeURIComponent("'Holidays'!A1")}?valueInputOption=RAW`, { method: 'PUT', body: JSON.stringify({ values: [HOLIDAY_HEADERS] }) });
+  }
+
+  function holidaysDialog() {
+    const has = 'Holidays' in S.sheetIds;
+    const list = [...S.rows.Holidays].sort((a, b) => String(a.Date).localeCompare(String(b.Date)));
+    const today = C.todayISO();
+    const years = [...new Set(list.map(h => String(h.Date).slice(0, 4)))];
+    const wd = v => { const n = C.dnum(v); return n == null ? '' : new Date(n * DAYMS).toLocaleDateString('en-PH', { timeZone: 'UTC', weekday: 'short' }); };
+    const off = h => { const n = C.dnum(h.Date); return n != null && !S.cal.isWork(n); };
+    const row = h => `<li class="${String(h.Date) < today ? 'past' : ''}"><span class="h-date"><b>${esc(fmtDate(h.Date))}</b> <span class="muted">${esc(wd(h.Date))}</span></span>
+      <span class="h-name">${esc(h.Holiday)}<br><span class="muted small">${esc(h.Type || '')}</span></span>
+      <span class="chip ${off(h) ? 's-blocked' : 's-active'}">${off(h) ? 'Day off' : 'Working'}</span>
+      <button type="button" class="icon" data-action="del-holiday" data-id="${esc(h['Holiday ID'])}" title="Remove">✕</button></li>`;
+    openDialog(`<form class="dlg wide"><h2>Holidays</h2>
+      <p class="muted small">Saturdays, Sundays and the days off below don't count toward task durations, lags or schedule moves. Add company days off or local holidays here. A “Special working day” on a weekend makes that day count.</p>
+      ${has ? (list.length ? years.map(y => `<h3>${esc(y)}</h3><ul class="people hol">${list.filter(h => String(h.Date).startsWith(y)).map(row).join('')}</ul>`).join('') : '<p class="muted">No holidays yet.</p>')
+        : `<p>Your sheet doesn't have a Holidays tab yet.</p><button type="button" class="btn primary" data-action="create-holidays">Create the Holidays tab</button>`}
+      ${has ? `<div class="row2"><label class="fld"><span>Date</span><input type="date" name="date" required></label><label class="fld"><span>Name</span><input name="name" required placeholder="e.g. Company outing"></label></div>
+      <div class="row2"><label class="fld"><span>Type</span><select name="type">${HOLIDAY_TYPES.map(t => opt(t, 'Company day off')).join('')}</select></label>
+        <label class="fld"><span>Counts as</span><select name="off"><option value="Yes">Day off</option><option value="No">Working day</option></select></label></div>` : ''}
+      <div class="dlg-actions"><button class="btn" value="cancel" formnovalidate>Close</button>${has ? '<button class="btn primary">Add holiday</button>' : ''}</div></form>`,
+      async fd => {
+        const o = { 'Holiday ID': newId('Holidays'), Date: String(fd.get('date')), Holiday: String(fd.get('name')).trim(), Type: String(fd.get('type')), 'Day off': String(fd.get('off')) };
+        if (await save(() => appendRows('Holidays', [o]), 'Added')) holidaysDialog();
+        return false;
+      });
+    const f = $('#dlg form');
+    const ty = f.elements.type, of = f.elements.off;
+    if (ty) ty.addEventListener('change', () => { of.value = ty.value === 'Special working day' ? 'No' : 'Yes'; });
   }
 
   const parentIn = (m, t) => { const p = t['Parent task ID']; return p && m.byId.has(p) ? p : ''; };
@@ -1202,7 +1303,8 @@
     if (cancel || !M.delta) return;
     const t = task(M.id), x = S.m.eff.get(M.id);
     if (!t || x.s == null) return;
-    scenarioDialog(new Map([[M.id, { s: x.s + M.delta, e: x.e + M.delta }]]), `${t['Task name']} ${signed(M.delta)} day${Math.abs(M.delta) === 1 ? '' : 's'}`);
+    const seeds = C.startSeeds(S.m, M.id, x.s + M.delta);
+    scenarioDialog(seeds, `${t['Task name']} → ${fmtN(seeds.get(M.id).s)}`);
   };
   document.addEventListener('pointerdown', e => {
     if (link || mover || e.button > 0 || !e.target.closest) return;
@@ -1236,7 +1338,8 @@
     if (!M.label) { M.label = document.createElementNS('http://www.w3.org/2000/svg', 'text'); M.label.setAttribute('class', 'g-movelabel'); $('#g-svg').appendChild(M.label); }
     M.label.setAttribute('x', bb.x + bb.width + delta * S.gpx + 8);
     M.label.setAttribute('y', bb.y - 2);
-    M.label.textContent = delta ? `${signed(delta)}d · ${range(x.s + delta, x.e + delta)}` : 'No change';
+    const sd = delta ? C.startSeeds(S.m, M.id, x.s + delta).get(M.id) : null;
+    M.label.textContent = sd ? range(sd.s, sd.e) : 'No change';
   }, { passive: false });
   document.addEventListener('pointerup', e => endMove(e, false));
   document.addEventListener('pointercancel', e => endMove(e, true));
@@ -1297,6 +1400,16 @@
         if (!$('#panel').hidden) renderPanel();
         toast(`${el.dataset.name} is now the default owner`);
         break;
+      case 'holidays': holidaysDialog(); break;
+      case 'del-holiday': {
+        const h = S.rows.Holidays.find(x => x['Holiday ID'] === id);
+        if (h && await save(() => deleteRows('Holidays', [h]), 'Removed')) holidaysDialog();
+        break;
+      }
+      case 'create-holidays': {
+        if (await save(createHolidaysTab, 'Holidays tab created')) holidaysDialog();
+        break;
+      }
       case 'adopt-person': {
         const o = { 'Person ID': newId('People'), Nickname: el.dataset.name, Role: el.dataset.name === ME ? 'Me' : '' };
         if (await save(() => appendRows('People', [o]), 'Added')) peopleDialog();
@@ -1307,6 +1420,7 @@
           ${S.planId ? `<button type="button" class="btn" data-action="edit-plan" data-closedlg="1">Edit plan</button>
           <button type="button" class="btn" data-action="baseline" data-closedlg="1">Set baseline</button>` : ''}
           <button type="button" class="btn" data-action="people" data-closedlg="1">People</button>
+          <button type="button" class="btn" data-action="holidays" data-closedlg="1">Holidays</button>
           <button type="button" class="btn" data-action="refresh" data-closedlg="1">↻ Refresh from sheet</button>
           <button type="button" class="btn" data-action="signout" data-closedlg="1">Sign out</button>
           <div class="dlg-actions"><button class="btn" value="cancel" formnovalidate>Close</button></div></form>`, () => {});

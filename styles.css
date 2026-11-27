@@ -204,6 +204,13 @@ table.grid { width: 100%; border-collapse: collapse; }
 .fld-check { align-self: end; padding-bottom: 8px; }
 .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .row3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 10px; }
+.row4 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.fld-hint { margin: -4px 0 12px; }
+.fld-hint.warn { color: var(--warn); }
+.g-hol, .sv-hol { fill: #fde7e7; }
+.people.hol li { display: grid; grid-template-columns: 130px 1fr auto auto; gap: 10px; align-items: center; }
+.people.hol li.past { opacity: .55; }
+@media (max-width: 720px) { .people.hol li { grid-template-columns: 1fr auto auto; } .people.hol .h-date { grid-column: 1 / -1; } }
 .p-actions { display: flex; justify-content: space-between; gap: 8px; }
 .p-sec { padding: 14px 18px; border-top: 1px solid var(--line); }
 .deps, .comments, .hist, .props, .people { list-style: none; padding: 0; margin: 0 0 10px; }
@@ -329,3 +336,7 @@ dialog:has(.dlg.scen) { width: min(920px, 96vw); }
   .dlg.scen .dlg-actions { flex-wrap: wrap; }
   .dlg.scen .dlg-actions .btn.primary { flex-basis: 100%; justify-content: center; order: -1; padding: 12px; }
 }
+
+.legend .lg-wk, .legend .lg-hol { display: inline-block; width: 12px; height: 10px; border-radius: 2px; vertical-align: middle; }
+.legend .lg-wk { background: #eceef2; }
+.legend .lg-hol { background: #fde7e7; }

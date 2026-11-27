@@ -17,7 +17,17 @@ A personal, Planner Premium-style project planner. It runs as a static site on G
 - "Check schedule" proposes pushing tasks later when a dependency is broken, and only applies the moves you approve.
 - An issues list that flags broken or circular dependencies, finishes past the due date, overdue work, slippage from baseline, missing dates or owners, unlinked tasks, milestones with nothing leading to them, and buckets with no review or sign-off step.
 
-Scheduling uses calendar days. Weekends are shaded in the day view but are not skipped.
+## Working days and holidays
+
+Scheduling counts **working days only**. Saturdays, Sundays and every day off in the **Holidays** tab are skipped when the app works out durations, lags, "+3"-style commands, scenario moves, the critical path and dependency checks.
+
+- **Duration (working days)** in the task panel. Change the start or the duration and the end follows; change the end and the duration updates. A start on a day off moves to the next working day, an end on a day off to the previous one, with a note saying why.
+- **Holidays** (header, or More on a phone) lists the days off by year. Add company days off or local holidays there. Type "Special working day", or set **Day off** to No, to make a weekend date count as a working day.
+- The Holidays tab is pre-filled with the Philippine national holidays for 2026 (Proclamation No. 1006, plus Eid'l Fitr on Mar 20 and Eid'l Adha on May 27) and 2027 (Proclamation No. 1427). **Eid'l Fitr and Eid'l Adha 2027 are declared separately later: add them when they're announced.**
+- Holidays are shaded pink and weekends grey on the Gantt chart.
+- The issues list flags tasks that start or end on a day off, or fall entirely on days off.
+
+Columns: `Holiday ID`, `Date` (YYYY-MM-DD), `Holiday`, `Type`, `Day off` (Yes/No; blank means Yes unless the type is "Special working day").
 
 ## Comparing scenarios
 
@@ -92,6 +102,7 @@ Claude can read and update the same Google Sheet through the Google Drive connec
 - Write dates as `YYYY-MM-DD` and timestamps as `YYYY-MM-DD HH:MM`.
 - Dependency type is `FS`, `SS`, `FF` or `SF`. Lag is a whole number of days; negative means lead.
 - Status is one of `Not started`, `In progress`, `Blocked`, `Completed`. Priority is `Urgent`, `Important`, `Medium` or `Low`. Milestone is `Yes` or `No`.
+- Count durations, lags and shifts in working days: skip Saturdays, Sundays and the days off in the Holidays tab. Duration (days) holds working days.
 - Whenever a start, end or due date changes, add a Change log row with the old value, new value, time, `Claude` as Changed by, and the reason.
 - Set Baseline start and Baseline end when a task is first created, and leave them alone afterwards unless asked to re-baseline.
 - When changing several tasks or plans at once, list the changes and wait for approval first.
@@ -106,4 +117,6 @@ Claude can read and update the same Google Sheet through the Google Drive connec
 | `app.js` | Google sign-in, Sheets sync and all the views |
 | `styles.css` | Styling |
 | `tests/core.test.js` | Tests for the scheduling logic: `node tests/core.test.js` |
+| `tests/calendar.test.js` | Tests for the working-day calendar: `node tests/calendar.test.js` |
+| `tests/fixture.js` | The Christmas campaign used by the tests |
 | `tests/scenario.test.js` | Tests for scenarios and commands, using the Christmas campaign: `node tests/scenario.test.js` |
