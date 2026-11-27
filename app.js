@@ -247,6 +247,8 @@
 
   const plan = () => S.rows.Plans.find(p => p['Plan ID'] === S.planId);
   const task = id => S.rows.Tasks.find(t => t['Task ID'] === id);
+  const defaultOwner = () => { try { return localStorage.getItem('planner.defaultOwner') || ME; } catch (_) { return ME; } };
+  const setDefaultOwner = n => { try { localStorage.setItem('planner.defaultOwner', n); } catch (_) { /* ignore */ } };
   const people = () => {
     const names = new Set(S.rows.People.map(p => p.Nickname).filter(Boolean));
     S.rows.Tasks.forEach(t => { if (t.Owner) names.add(t.Owner); });
@@ -518,7 +520,19 @@
     return out;
   }
 
+  function ownerOptions(cur) {
+    const def = defaultOwner();
+    const names = people();
+    if (def && !names.includes(def)) names.unshift(def);
+    if (cur && !names.includes(cur)) names.push(cur);
+    return `<option value="">(no owner)</option>${names.map(n => opt(n, cur || '', n === def ? `${n} (default)` : n)).join('')}<option value="__new">+ Add someone new…</option>`;
+  }
+
   function renderPanel() {
+    const prev = $('#task-form');
+    const keep = prev && prev.dataset.for === String(S.panelTask) && !S.freshPanel
+      ? $$('[name]', prev).map(el => [el.name, el.type === 'checkbox' ? el.checked : el.value]) : null;
+    S.freshPanel = false;
     const m = S.m || C.model(S.rows.Tasks, S.rows.Dependencies, S.planId);
     const isNew = S.panelTask === 'new';
     const t = isNew ? { Status: 'Not started', Priority: 'Medium', '% complete': 0 } : task(S.panelTask);
@@ -564,12 +578,13 @@
     }
 
     $('#panel').innerHTML = `<div class="p-head"><h2>${isNew ? 'New task' : 'Task'}</h2><button class="icon" data-action="close-panel" title="Close">✕</button></div>
-      <form id="task-form" class="p-body" autocomplete="off">
+      <form id="task-form" class="p-body" autocomplete="off" data-for="${esc(S.panelTask)}">
         <label class="fld"><span>Task name</span><input name="name" required value="${esc(t['Task name'])}"></label>
         <div class="row2"><label class="fld"><span>Bucket</span><input name="bucket" list="dl-buckets" value="${esc(t.Bucket)}"></label>
-          <label class="fld"><span>Owner (nickname)</span><input name="owner" list="dl-people" value="${esc(t.Owner)}"></label></div>
+          <label class="fld"><span>Owner</span><div class="owner-row"><select name="owner" id="owner-sel">${ownerOptions(isNew ? defaultOwner() : t.Owner)}</select>
+            <button type="button" class="icon" data-action="people" title="Manage people">⚙</button></div>
+            <input name="owner_new" id="owner-new" placeholder="First-name nickname" hidden></label></div>
         <datalist id="dl-buckets">${buckets.map(b => `<option value="${esc(b)}">`).join('')}</datalist>
-        <datalist id="dl-people">${people().map(p => `<option value="${esc(p)}">`).join('')}</datalist>
         ${isSum ? `<p class="muted small">Summary task: dates and progress roll up from its subtasks (${esc(fmtN(m.eff.get(id).s))} → ${esc(fmtN(m.eff.get(id).e))}).</p>` : ''}
         <div class="row3"><label class="fld"><span>Start</span><input type="date" name="start" value="${esc(t['Start date'])}"></label>
           <label class="fld"><span>End</span><input type="date" name="end" value="${esc(t['End date'])}"></label>
@@ -588,6 +603,17 @@
       </form>
       ${depHtml}${comHtml}${histHtml}`;
     $('#task-form').onsubmit = e => { e.preventDefault(); saveTask(e.target); };
+    const oSel = $('#owner-sel'), oNew = $('#owner-new');
+    if (keep) for (const [n, v] of keep) {
+      const el = $(`#task-form [name="${n}"]`);
+      if (!el) continue;
+      if (el.type === 'checkbox') el.checked = v;
+      else if (el.tagName === 'SELECT' && ![...el.options].some(o => o.value === v)) continue;
+      else el.value = v;
+    }
+    const syncOwner = () => { oNew.hidden = oSel.value !== '__new'; if (!oNew.hidden) oNew.focus(); };
+    oSel.addEventListener('change', syncOwner);
+    oNew.hidden = oSel.value !== '__new';
     // Due date follows the end date unless you've set a different one.
     const fEnd = $('#task-form [name=end]'), fDue = $('#task-form [name=due]'), fStart = $('#task-form [name=start]'), fMs = $('#task-form [name=milestone]');
     let lastEnd = fEnd.value;
@@ -611,7 +637,10 @@
     t['Task name'] = get('name');
     if (!t['Task name']) return toast('Give the task a name.', true);
     t['Plan ID'] = S.planId;
-    t.Bucket = get('bucket'); t.Owner = get('owner');
+    t.Bucket = get('bucket');
+    t.Owner = get('owner') === '__new' ? get('owner_new') : get('owner');
+    const newPerson = t.Owner && !S.rows.People.some(p => String(p.Nickname).toLowerCase() === t.Owner.toLowerCase())
+      ? { 'Person ID': newId('People'), Nickname: t.Owner, Role: '' } : null;
     t['Start date'] = get('start'); t['End date'] = get('end'); t['Due date'] = get('due');
     t.Status = get('status') || 'Not started'; t.Priority = get('priority');
     t.Milestone = fd.get('milestone') ? 'Yes' : 'No';
@@ -638,9 +667,11 @@
     } else {
       t['Task ID'] = newId('Tasks');
     }
+    S.freshPanel = true;
     const ok = await save(async () => {
       if (isNew) await appendRows('Tasks', [t]); else await updateRows('Tasks', [t]);
       await appendRows('Change log', logs);
+      if (newPerson) await appendRows('People', [newPerson]);
     }, isNew ? 'Task created' : 'Saved');
     if (!ok) return;
     if (isNew) openPanel(t['Task ID']);
@@ -724,9 +755,16 @@
 
   function peopleDialog() {
     const list = S.rows.People;
+    const def = defaultOwner();
+    const known = new Set(list.map(p => String(p.Nickname).toLowerCase()));
+    const past = [...new Set(S.rows.Tasks.map(t => t.Owner).filter(n => n && !known.has(String(n).toLowerCase())))].sort();
+    const row = (name, extra, actions) => `<li><span><b>${esc(name)}</b>${name === def ? ' <span class="chip s-active">Default</span>' : ''}</span><span class="muted">${esc(extra)}</span>
+      <span class="p-acts">${name === def ? '' : `<button type="button" class="btn sm" data-action="set-default-owner" data-name="${esc(name)}">Make default</button>`}${actions}</span></li>`;
     openDialog(`<form class="dlg"><h2>People</h2>
-      <p class="muted small">First-name nicknames only. These appear as owner suggestions.</p>
-      ${list.length ? `<ul class="people">${list.map(p => `<li><b>${esc(p.Nickname)}</b><span class="muted">${esc(p.Role)}</span><button type="button" class="icon" data-action="del-person" data-id="${esc(p['Person ID'])}" title="Remove">✕</button></li>`).join('')}</ul>` : '<p class="muted">No one added yet.</p>'}
+      <p class="muted small">First-name nicknames only. These are the owner choices on every task. The default owner is filled in on new tasks.</p>
+      ${list.length ? `<ul class="people">${list.map(p => row(p.Nickname, p.Role, `<button type="button" class="icon" data-action="del-person" data-id="${esc(p['Person ID'])}" title="Remove">✕</button>`)).join('')}</ul>` : ''}
+      ${!list.some(p => p.Nickname === def) && !past.includes(def) ? `<ul class="people">${row(def, 'You', `<button type="button" class="btn sm" data-action="adopt-person" data-name="${esc(def)}">Add to list</button>`)}</ul>` : ''}
+      ${past.length ? `<h3>From past tasks</h3><ul class="people">${past.map(n => row(n, '', `<button type="button" class="btn sm" data-action="adopt-person" data-name="${esc(n)}">Add to list</button>`)).join('')}</ul>` : ''}
       <div class="row2"><label class="fld"><span>Nickname</span><input name="nick" required></label><label class="fld"><span>Role</span><input name="role"></label></div>
       <div class="dlg-actions"><button class="btn" value="cancel" formnovalidate>Close</button><button class="btn primary">Add person</button></div></form>`,
       async fd => {
@@ -865,6 +903,16 @@
         break;
       }
       case 'edit-dep': depDialog(id); break;
+      case 'set-default-owner':
+        setDefaultOwner(el.dataset.name); peopleDialog();
+        if (!$('#panel').hidden) renderPanel();
+        toast(`${el.dataset.name} is now the default owner`);
+        break;
+      case 'adopt-person': {
+        const o = { 'Person ID': newId('People'), Nickname: el.dataset.name, Role: el.dataset.name === ME ? 'Me' : '' };
+        if (await save(() => appendRows('People', [o]), 'Added')) peopleDialog();
+        break;
+      }
       case 'more':
         openDialog(`<form class="dlg menu"><h2>More</h2>
           ${S.planId ? `<button type="button" class="btn" data-action="edit-plan" data-closedlg="1">Edit plan</button>

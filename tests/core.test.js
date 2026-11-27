@@ -45,6 +45,10 @@ assert(iss.some(i=>/no review/.test(i.msg)));
 assert(iss.some(i=>i.msg==='No owner'));
 assert(!iss.some(i=>i.task&&i.task['Task ID']==='M'&&/Missing/.test(i.msg)));
 // arrow path sanity
-assert.equal(C.arrowPath(100,10,1,200,40,1,34),'M100,10H108V40H200');
-assert(C.arrowPath(100,10,1,50,40,1,34).includes('V23'));
+const ap=C.arrowPath(100,10,1,200,40,1,34);
+assert(ap.startsWith('M100,10') && ap.endsWith('L200,40') && (ap.match(/Q/g)||[]).length===2, ap);
+const back=C.arrowPath(100,10,1,50,40,1,34);
+assert((back.match(/Q/g)||[]).length===4 && back.includes(',23'), back);
+assert(/C/.test(C.arrowPath(100,10,1,100,44,1,34)));
+assert(!/NaN/.test(C.arrowPath(100,40,1,200,40,1,34)+C.arrowPath(100,10,-1,50,40,1,34)));
 console.log('all core tests passed');

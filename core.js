@@ -329,16 +329,45 @@
   }
 
   // Elbow path for a dependency arrow. dirOut/dirIn: +1 = travelling right.
+  // Smooth curve that leaves and enters horizontally: an S when there is room,
+  // a C or U loop when it has to double back.
   function arrowPath(x1, y1, dirOut, x2, y2, dirIn, rowH) {
-    const L = Math.max(dirOut > 0 ? x1 + 8 : -Infinity, dirIn < 0 ? x2 + 8 : -Infinity);
-    const U = Math.min(dirOut < 0 ? x1 - 8 : Infinity, dirIn > 0 ? x2 - 8 : Infinity);
+    const f = n => Math.round(n * 10) / 10;
+    const G = 14; // clearance before turning
+    // Bars that nearly touch: a short S-curve reads better than a loop.
+    if (dirOut === dirIn && Math.abs(x2 - x1) < 2 * G && (x2 - x1) * dirOut > -G) {
+      const k = Math.max(12, Math.abs(y2 - y1) * 0.45);
+      return `M${f(x1)},${f(y1)}C${f(x1 + dirOut * k)},${f(y1)} ${f(x2 - dirIn * k)},${f(y2)} ${f(x2)},${f(y2)}`;
+    }
+    const L = Math.max(dirOut > 0 ? x1 + G : -Infinity, dirIn < 0 ? x2 + G : -Infinity);
+    const U = Math.min(dirOut < 0 ? x1 - G : Infinity, dirIn > 0 ? x2 - G : Infinity);
+    let pts;
     if (L <= U) {
       const xm = isFinite(L) ? L : U;
-      return `M${x1},${y1}H${xm}V${y2}H${x2}`;
+      pts = [[x1, y1], [xm, y1], [xm, y2], [x2, y2]];
+    } else {
+      // Double back in a U between the rows.
+      const xa = x1 + dirOut * G, xb = x2 - dirIn * G;
+      const ym = y2 + (y2 > y1 ? -rowH / 2 : rowH / 2);
+      pts = [[x1, y1], [xa, y1], [xa, ym], [xb, ym], [xb, y2], [x2, y2]];
     }
-    const xa = x1 + dirOut * 8, xb = x2 - dirIn * 8;
-    const ym = y2 + (y2 > y1 ? -rowH / 2 : rowH / 2);
-    return `M${x1},${y1}H${xa}V${ym}H${xb}V${y2}H${x2}`;
+    return roundedPath(pts, 12);
+  }
+
+  // Polyline with each corner rounded off by up to R.
+  function roundedPath(pts, R) {
+    const f = n => Math.round(n * 10) / 10;
+    const p = pts.filter((q, i) => i === 0 || q[0] !== pts[i - 1][0] || q[1] !== pts[i - 1][1]);
+    let d = `M${f(p[0][0])},${f(p[0][1])}`;
+    for (let i = 1; i < p.length - 1; i++) {
+      const [ax, ay] = p[i - 1], [cx, cy] = p[i], [bx, by] = p[i + 1];
+      const la = Math.hypot(cx - ax, cy - ay), lb = Math.hypot(bx - cx, by - cy);
+      if (!la || !lb) continue;
+      const r = Math.min(R, la / 2, lb / 2);
+      d += `L${f(cx + (ax - cx) / la * r)},${f(cy + (ay - cy) / la * r)}Q${f(cx)},${f(cy)} ${f(cx + (bx - cx) / lb * r)},${f(cy + (by - cy) / lb * r)}`;
+    }
+    const last = p[p.length - 1];
+    return d + `L${f(last[0])},${f(last[1])}`;
   }
 
   const api = {
