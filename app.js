@@ -377,7 +377,7 @@
     let body = '';
     if (S.view === 'board') body = viewBoard(m);
     else if (S.view === 'gantt') body = viewGantt(m);
-    else if (S.view === 'issues') body = viewIssues(iss);
+    else if (S.view === 'issues') body = viewIssues(iss, m);
     else body = viewGrid(m, iss);
     $('#main').innerHTML = `<div class="plan">
       <div class="plan-head">
@@ -440,12 +440,15 @@
       const ms = C.isYes(t.Milestone);
       const ic = counts.get(id);
       return `<tr data-action="open-task" data-id="${esc(id)}" data-name="${esc(String(t['Task name'] || '').toLowerCase())}" class="${isSum ? 'sum' : ''}${m.critical.has(id) ? ' crit' : ''}">
-        <td class="name" style="padding-left:${6 + depth * 20}px">${chevron(m, id)}${ms ? '<span class="dia">◆</span> ' : ''}${esc(t['Task name'] || '(no name)')}</td>
-        <td>${esc(t.Bucket)}</td><td>${esc(t.Owner)}</td>
-        <td>${esc(fmtN(x.s))}</td><td>${esc(fmtN(x.e))}</td><td>${esc(fmtDate(t['Due date']))}</td>
-        <td>${isSum ? '' : `<span class="chip s-${slug(t.Status || 'Not started')}">${esc(t.Status || 'Not started')}</span>`}</td>
-        <td><div class="bar sm"><span style="width:${x.pct.toFixed(0)}%"></span></div></td>
-        <td>${isSum ? '' : `<span class="pri p-${slug(t.Priority)}">${esc(t.Priority)}</span>`}</td>
+        <td class="name" style="padding-left:${6 + depth * 20}px"><div class="name-cell">${chevron(m, id)}${ms ? '<span class="dia">◆</span> ' : ''}${ed(id, 'Task name', esc(t['Task name']), 'grow')}${openBtn(id)}</div></td>
+        <td>${ed(id, 'Bucket', esc(t.Bucket))}</td><td>${ed(id, 'Owner', esc(t.Owner))}</td>
+        ${isSum ? `<td>${esc(fmtN(x.s))}</td><td>${esc(fmtN(x.e))}</td>`
+          : `<td>${ed(id, 'Start date', x.s == null ? '' : esc(fmtN(x.s)))}</td><td>${ed(id, 'End date', x.e == null ? '' : esc(fmtN(x.e)))}</td>`}
+        <td>${ed(id, 'Due date', t['Due date'] ? esc(fmtDate(t['Due date'])) : '')}</td>
+        <td>${isSum ? '' : ed(id, 'Status', `<span class="chip s-${slug(t.Status || 'Not started')}">${esc(t.Status || 'Not started')}</span>`)}</td>
+        <td>${isSum ? `<div class="bar sm"><span style="width:${x.pct.toFixed(0)}%"></span></div>`
+          : ed(id, '% complete', `<span class="pct"><span class="bar sm"><span style="width:${x.pct.toFixed(0)}%"></span></span><small>${x.pct.toFixed(0)}%</small></span>`)}</td>
+        <td>${isSum ? '' : ed(id, 'Priority', `<span class="pri p-${slug(t.Priority)}">${esc(t.Priority)}</span>`)}</td>
         <td class="row-end">${ic ? `<span class="flag ${ic.sev}" title="${esc(ic.msgs.join('\n'))}">${ic.n}</span>` : ''}
           <span class="row-tools"><button class="icon" data-action="outdent" data-id="${esc(id)}" title="Outdent">⇤</button><button class="icon" data-action="indent" data-id="${esc(id)}" title="Indent under the task above">⇥</button><button class="icon" data-action="add-subtask" data-id="${esc(id)}" title="Add subtask">＋</button></span></td>
       </tr>`;
@@ -453,6 +456,7 @@
     return `<div class="toolbar">
         <input type="search" placeholder="Search tasks" data-input="search" class="search">
         <label class="check"><input type="checkbox" data-change="hidedone" ${S.hideDone ? 'checked' : ''}> Hide completed</label>
+        <span class="muted small">Click any cell to edit it. ⤢ opens the full task.</span>
       </div>
       ${rows ? `<div class="table-wrap"><table class="grid"><thead><tr><th>Task</th><th>Bucket</th><th>Owner</th><th>Start</th><th>End</th><th>Due</th><th>Status</th><th>Progress</th><th>Priority</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>`
         : `<div class="empty"><p>No tasks yet.</p><button class="btn primary" data-action="new-task">Add the first task</button></div>`}`;
@@ -468,17 +472,18 @@
     const cols = keys.map(k => {
       const cards = leaves.filter(t => keyOf(t) === k).map(t => {
         const x = m.eff.get(t['Task ID']);
-        return `<div class="card${m.critical.has(t['Task ID']) ? ' crit' : ''}" draggable="true" data-drag="${esc(t['Task ID'])}" data-action="open-task" data-id="${esc(t['Task ID'])}">
-          <div class="card-name">${C.isYes(t.Milestone) ? '<span class="dia">◆</span> ' : ''}${esc(t['Task name'] || '(no name)')}</div>
-          <div class="bar sm"><span style="width:${x.pct.toFixed(0)}%"></span></div>
-          <div class="card-meta">${t.Owner ? `<span>👤 ${esc(t.Owner)}</span>` : ''}${t['End date'] ? `<span>${esc(fmtDate(t['End date']))}</span>` : ''}${t.Priority && by !== 'Priority' ? `<span class="pri p-${slug(t.Priority)}">${esc(t.Priority)}</span>` : ''}</div>
+        const id = t['Task ID'];
+        return `<div class="card${m.critical.has(id) ? ' crit' : ''}" draggable="true" data-drag="${esc(id)}" data-action="open-task" data-id="${esc(id)}">
+          <div class="card-name">${C.isYes(t.Milestone) ? '<span class="dia">◆</span> ' : ''}${ed(id, 'Task name', esc(t['Task name']), 'grow')}${openBtn(id)}</div>
+          ${ed(id, '% complete', `<span class="pct"><span class="bar sm"><span style="width:${x.pct.toFixed(0)}%"></span></span><small>${x.pct.toFixed(0)}%</small></span>`, 'block')}
+          <div class="card-meta">${by !== 'Owner' ? `<span>👤 ${ed(id, 'Owner', esc(t.Owner))}</span>` : ''}<span>${ed(id, 'Start date', t['Start date'] ? esc(fmtDate(t['Start date'])) : '')} → ${ed(id, 'End date', t['End date'] ? esc(fmtDate(t['End date'])) : '')}</span>${by !== 'Priority' ? ed(id, 'Priority', `<span class="pri p-${slug(t.Priority)}">${esc(t.Priority || 'Medium')}</span>`) : ''}${by !== 'Status' ? ed(id, 'Status', `<span class="chip s-${slug(t.Status || 'Not started')}">${esc(t.Status || 'Not started')}</span>`) : ''}${by !== 'Bucket' ? ed(id, 'Bucket', esc(t.Bucket)) : ''}</div>
         </div>`;
       }).join('');
       return `<div class="col" data-drop="${esc(k)}"><div class="col-head">${esc(k || '(none)')}<span>${leaves.filter(t => keyOf(t) === k).length}</span></div>${cards}</div>`;
     }).join('');
     return `<div class="toolbar"><span class="muted">Group by</span>
       <select data-change="boardby">${['Status', 'Bucket', 'Owner', 'Priority'].map(o => opt(o, by)).join('')}</select>
-      <span class="muted small">Drag cards between columns to update them.</span></div>
+      <span class="muted small">Drag cards between columns to update them. Click a name, date or other detail to edit it in place.</span></div>
       <div class="board">${cols}</div>`;
   }
 
@@ -583,27 +588,36 @@
       }
     });
 
-    const left = rows.map(({ t, depth }) => `<div class="g-row${m.children.has(t['Task ID']) ? ' sum' : ''}${m.critical.has(t['Task ID']) ? ' crit' : ''}" style="padding-left:${4 + depth * 16}px" data-action="open-task" data-id="${esc(t['Task ID'])}" title="${esc(t['Task name'])}">${chevron(m, t['Task ID'])}${C.isYes(t.Milestone) ? '◆ ' : ''}${esc(t['Task name'] || '(no name)')}</div>`).join('');
+    const left = rows.map(({ t, depth }) => {
+      const id = t['Task ID'], x = m.eff.get(id), leaf = !m.children.has(id);
+      return `<div class="g-row${leaf ? '' : ' sum'}${m.critical.has(id) ? ' crit' : ''}" style="padding-left:${4 + depth * 16}px" data-action="open-task" data-id="${esc(id)}" title="${esc(t['Task name'])}">${chevron(m, id)}${C.isYes(t.Milestone) ? '◆ ' : ''}${ed(id, 'Task name', esc(t['Task name']), 'grow')}${openBtn(id)}
+        <span class="g-dates">${leaf ? `${ed(id, 'Start date', x.s == null ? '' : esc(fmtN(x.s)))}${C.isYes(t.Milestone) ? '<span class="ie-sp"></span>' : ed(id, 'End date', x.e == null ? '' : esc(fmtN(x.e)))}` : `<span>${esc(fmtN(x.s))}</span><span>${esc(fmtN(x.e))}</span>`}</span></div>`;
+    }).join('');
 
     return `<div class="toolbar"><span class="muted">Zoom</span>
         ${['day', 'week', 'month'].map(z => `<button class="btn sm${S.zoom === z ? ' on' : ''}" data-action="zoom" data-zoom="${z}">${z[0].toUpperCase() + z.slice(1)}</button>`).join('')}
-        <span class="muted small hint">Drag a bar to move it and compare scenarios (on a phone, press and hold first). Drag from a dot onto another bar to link them. Tap an arrow to edit or remove it.</span>
+        <span class="muted small hint">Drag a bar to move it and compare scenarios (on a phone, press and hold first). Drag from a dot onto another bar to link them. Tap an arrow to edit or remove it. Click a name or date on the left to edit it.</span>
         <span class="legend"><i class="lg-bar"></i>Task <i class="lg-crit"></i>Critical path <i class="lg-base"></i>Baseline <i class="lg-due"></i>Due date <i class="lg-today"></i>Today <i class="lg-wk"></i>Weekend <i class="lg-hol"></i>Holiday</span></div>
-      <div class="gantt"><div class="g-left"><div class="g-lhead" style="height:${HEAD}px">Task</div>${left}</div>
+      <div class="gantt"><div class="g-left"><div class="g-lhead" style="height:${HEAD}px"><span class="grow">Task</span><span class="g-dates"><span>Start</span><span>End</span></span></div>${left}</div>
         <svg class="g-chart" id="g-svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">
           <defs><marker id="ah" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L8,4L0,8z" class="g-ahead"/></marker>
           <marker id="ahb" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L8,4L0,8z" class="g-ahead bad"/></marker></defs>
           ${g}${arrows}${bars}</svg></div>`;
   }
 
-  function viewIssues(iss) {
+  function viewIssues(iss, m) {
     if (!iss.length) return `<div class="empty ok"><p>✓ No problems found. Dependencies, dates and owners all check out.</p></div>`;
     const label = { high: 'Needs attention', medium: 'Worth checking', low: 'Minor' };
     return ['high', 'medium', 'low'].map(sev => {
       const list = iss.filter(i => i.sev === sev);
       if (!list.length) return '';
-      return `<h3 class="iss-h ${sev}">${label[sev]} <span>${list.length}</span></h3><ul class="issues">${list.map(i =>
-        `<li class="${sev}"${i.task ? ` data-action="open-task" data-id="${esc(i.task['Task ID'])}"` : ''}><b>${esc(i.task ? i.task['Task name'] || i.task['Task ID'] : 'Plan')}</b><span>${esc(i.msg)}</span></li>`).join('')}</ul>`;
+      return `<h3 class="iss-h ${sev}">${label[sev]} <span>${list.length}</span></h3><ul class="issues">${list.map(i => {
+        if (!i.task) return `<li class="${sev}"><b>Plan</b><span>${esc(i.msg)}</span></li>`;
+        const t = i.task, id = t['Task ID'], leaf = !m || !m.children.has(id);
+        const f = (k, field, val) => `<span class="iss-f"><span class="muted">${k}</span> ${ed(id, field, val)}</span>`;
+        return `<li class="${sev}" data-action="open-task" data-id="${esc(id)}"><div class="iss-top">${ed(id, 'Task name', `<b>${esc(t['Task name'])}</b>`, 'grow')}${openBtn(id)}</div><span class="iss-msg">${esc(i.msg)}</span>
+          <div class="iss-fields">${f('Owner', 'Owner', esc(t.Owner))}${leaf ? `${f('Start', 'Start date', t['Start date'] ? esc(fmtDate(t['Start date'])) : '')}${C.isYes(t.Milestone) ? '' : f('End', 'End date', t['End date'] ? esc(fmtDate(t['End date'])) : '')}` : ''}${f('Due', 'Due date', t['Due date'] ? esc(fmtDate(t['Due date'])) : '')}${leaf ? f('Status', 'Status', esc(t.Status || 'Not started')) : ''}</div></li>`;
+      }).join('')}</ul>`;
     }).join('');
   }
 
@@ -818,38 +832,46 @@
     t['Last updated'] = C.nowStamp();
     if (fd.get('rebaseline') || (!t['Baseline start'] && !t['Baseline end'])) { t['Baseline start'] = t['Start date']; t['Baseline end'] = t['End date']; }
 
-    // Moving a task that others depend on: compare scenarios before saving.
+    return commitTask(old, t, { isNew, reason: get('reason'), newPerson, fromPanel: true });
+  }
+
+  /* Write one task, from the panel or an inline edit. A date change on a task
+     that others depend on opens the scenario comparison instead of saving. */
+  async function commitTask(old, t, o = {}) {
+    const isNew = !!o.isNew;
+    const s = C.dnum(t['Start date']), e = C.dnum(t['End date']);
+    const extra = o.newPerson ? () => appendRows('People', [o.newPerson]) : null;
     if (!isNew && s != null && e != null && S.m && !S.m.children.has(old['Task ID']) && (S.m.succ.get(old['Task ID']) || []).length) {
       const x = S.m.eff.get(old['Task ID']);
-      const effE = t.Milestone === 'Yes' ? s : e;
+      const effE = C.isYes(t.Milestone) ? s : e;
       if (x.s !== s || x.e !== effE) {
         const nm = t['Task name'];
         const label = x.s != null && s - x.s === effE - x.e ? `${nm} ${signed(s - x.s)} day${Math.abs(s - x.s) === 1 ? '' : 's'}` : `${nm}: ${range(s, effE)}`;
-        scenarioDialog(new Map([[old['Task ID'], { s, e: effE }]]), label, {
-          base: t, reason: get('reason'),
-          extra: newPerson ? () => appendRows('People', [newPerson]) : null
-        });
-        return;
+        scenarioDialog(new Map([[old['Task ID'], { s, e: effE }]]), label, { base: t, reason: o.reason, extra });
+        return false;
       }
     }
     const logs = [];
     if (!isNew) {
       for (const fld of ['Start date', 'End date', 'Due date']) {
-        if ((old[fld] || '') !== (t[fld] || '')) logs.push(changeRow(t, fld, old[fld], t[fld], get('reason')));
+        if ((old[fld] || '') !== (t[fld] || '')) logs.push(changeRow(t, fld, old[fld], t[fld], o.reason));
       }
     } else {
       t['Task ID'] = newId('Tasks');
     }
-    S.freshPanel = true;
+    if (o.fromPanel || S.panelTask === t['Task ID']) S.freshPanel = true;
+    // Inline edits only raise the reschedule prompt for problems they caused.
+    const before = o.fromPanel || !S.m ? null : new Set(C.proposals(S.m).map(x => x.task['Task ID'] + ':' + x.newS));
     const ok = await save(async () => {
       if (isNew) await appendRows('Tasks', [t]); else await updateRows('Tasks', [t]);
       await appendRows('Change log', logs);
-      if (newPerson) await appendRows('People', [newPerson]);
-    }, isNew ? 'Task created' : 'Saved');
-    if (!ok) return;
+      if (extra) await extra();
+    }, o.okMsg || (isNew ? 'Task created' : 'Saved'));
+    if (!ok) return false;
     if (isNew) { S.newParent = ''; openPanel(t['Task ID']); }
     const props = C.proposals(S.m || C.model(S.rows.Tasks, S.rows.Dependencies, S.planId, S.cal));
-    if (props.length) scheduleDialog(props, 'Some tasks now start before their dependencies allow.');
+    if (props.length && (!before || props.some(x => !before.has(x.task['Task ID'] + ':' + x.newS)))) scheduleDialog(props, 'Some tasks now start before their dependencies allow.');
+    return true;
   }
 
   async function deleteTask() {
@@ -864,6 +886,78 @@
       await deleteRows('Dependencies', deps);
       await deleteRows('Tasks', [t]);
     }, 'Task deleted');
+  }
+
+  // ---------- inline editing ----------
+  // Any spot marked with ed() can be changed in place: click it (or focus it and
+  // press Enter), then Enter or click away to save, Esc to cancel. The same rules
+  // as the task panel apply (working days, due date follows end, change log, and
+  // the scenario comparison when other tasks depend on a moved task).
+  const PH = { 'Task name': 'Name', Bucket: 'Bucket', Owner: 'Owner', 'Start date': 'Start', 'End date': 'End', 'Due date': 'Due', Status: 'Status', '% complete': '0%', Priority: 'Priority' };
+  const ed = (id, field, inner, cls = '') =>
+    `<span class="ie${cls ? ' ' + cls : ''}" data-edit="${esc(field)}" data-id="${esc(id)}" data-ph="${esc(PH[field] || '')}" tabindex="0" role="button" title="Edit ${esc((PH[field] || field).toLowerCase())}">${inner}</span>`;
+  const openBtn = id => `<button class="icon open-btn" data-action="open-task" data-id="${esc(id)}" title="Open details" aria-label="Open details">⤢</button>`;
+  let editing = null;
+
+  function startEdit(host) {
+    if (editing && editing.host === host) return;
+    if (editing) endEdit(true);
+    const id = host.dataset.id, field = host.dataset.edit, t = task(id);
+    if (!t) return;
+    const cur = field === '% complete' ? String(t[field] === '' || t[field] == null ? 0 : t[field])
+      : field === 'Status' ? (t.Status || 'Not started') : field === 'Priority' ? (t.Priority || 'Medium') : String(t[field] ?? '');
+    let ctl;
+    if (field === 'Status') ctl = `<select>${STATUSES.map(v => opt(v, cur)).join('')}</select>`;
+    else if (field === 'Priority') ctl = `<select>${PRIORITIES.map(v => opt(v, cur)).join('')}</select>`;
+    else if (DATE_FIELDS.has(field)) ctl = `<input type="date" value="${esc(cur)}">`;
+    else if (field === '% complete') ctl = `<input type="number" min="0" max="100" step="5" inputmode="numeric" value="${esc(cur)}">`;
+    else if (field === 'Owner' || field === 'Bucket') {
+      const list = field === 'Owner' ? people() : [...new Set(S.rows.Tasks.filter(x => x['Plan ID'] === S.planId).map(x => x.Bucket).filter(Boolean))].sort();
+      ctl = `<input value="${esc(cur)}" list="ie-dl" placeholder="${field === 'Owner' ? 'First-name nickname' : 'Bucket'}" autocomplete="off"><datalist id="ie-dl">${list.map(n => `<option value="${esc(n)}">`).join('')}</datalist>`;
+    } else ctl = `<input value="${esc(cur)}" autocomplete="off">`;
+    const drag = host.closest('[draggable="true"]');
+    editing = { host, id, field, cur, html: host.innerHTML, drag };
+    if (drag) drag.draggable = false;
+    host.classList.add('editing');
+    host.removeAttribute('tabindex');
+    host.innerHTML = ctl;
+    const input = host.querySelector('input, select');
+    editing.input = input;
+    input.focus();
+    if (input.select && input.type !== 'date' && input.type !== 'number') input.select();
+    input.addEventListener('keydown', e => {
+      if (e.key === 'Enter') { e.preventDefault(); endEdit(true); }
+      else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); endEdit(false); }
+    });
+    if (input.tagName === 'SELECT') input.addEventListener('change', () => endEdit(true));
+    input.addEventListener('blur', () => { if (editing && editing.input === input) endEdit(true); });
+  }
+
+  async function endEdit(commit) {
+    const E = editing;
+    if (!E) return;
+    editing = null;
+    const v = String(E.input.value ?? '').trim();
+    E.host.classList.remove('editing');
+    E.host.setAttribute('tabindex', '0');
+    E.host.innerHTML = E.html;
+    if (E.drag) E.drag.draggable = true;
+    if (!commit || v === E.cur.trim()) return;
+    const old = task(E.id);
+    if (!old) return;
+    const r = C.applyEdit(old, E.field, v, S.cal);
+    if (r.error) { toast(r.error, true); return; }
+    const t = r.task;
+    t['Last updated'] = C.nowStamp();
+    if (!t['Baseline start'] && !t['Baseline end']) { t['Baseline start'] = t['Start date']; t['Baseline end'] = t['End date']; }
+    const newPerson = E.field === 'Owner' && t.Owner && !S.rows.People.some(p => String(p.Nickname).toLowerCase() === t.Owner.toLowerCase())
+      ? { 'Person ID': newId('People'), Nickname: t.Owner, Role: '' } : null;
+    // Show the new value while it saves.
+    E.host.classList.add('saving');
+    E.host.textContent = DATE_FIELDS.has(E.field) ? fmtDate(t[E.field]) : E.field === '% complete' ? `${t[E.field]}%` : t[E.field];
+    const where = { grid: 'grid', board: 'board', gantt: 'Gantt chart', issues: 'issues list' }[S.view] || 'plan';
+    const ok = await commitTask(old, t, { reason: `Edited in the ${where}`, newPerson, okMsg: r.note ? `Saved. ${r.note}` : 'Saved' });
+    if (!ok && E.host.isConnected) { E.host.classList.remove('saving'); E.host.innerHTML = E.html; }
   }
 
   // ---------- dialogs ----------
@@ -1348,6 +1442,8 @@
 
   // ---------- events ----------
   document.addEventListener('click', async e => {
+    const host = e.target.closest('[data-edit]');
+    if (host) { if (!host.classList.contains('editing') && !host.classList.contains('saving')) startEdit(host); return; }
     const el = e.target.closest('[data-action]');
     if (!el) return;
     const a = el.dataset.action;
@@ -1502,6 +1598,10 @@
     await save(() => updateRows('Tasks', [o]), `Moved to ${key || '(none)'}`);
   });
 
+  document.addEventListener('keydown', e => {
+    const host = e.target.closest && e.target.closest('[data-edit]');
+    if (host && e.target === host && (e.key === 'Enter' || e.key === 'F2')) { e.preventDefault(); startEdit(host); }
+  });
   document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('#panel').hidden && !$('#dlg').open) closePanel(); });
 
   // Pick up changes Claude made in the sheet when you come back to the tab.
@@ -1509,7 +1609,7 @@
     if ($('#app').hidden) return;
     if (!tokenValid()) { showReconnect(); return; }
     if (Date.now() - S.loadedAt < 60000) return;
-    if (!$('#panel').hidden || $('#dlg').open) return;
+    if (!$('#panel').hidden || $('#dlg').open || editing) return;
     try { await loadAll(); render(); } catch (_) { /* shown on next action */ }
   });
 

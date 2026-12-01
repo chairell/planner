@@ -7,6 +7,7 @@ A personal, Planner Premium-style project planner. It runs as a static site on G
 ## What it does
 
 - Multiple plans, each with a grid view, a board you can drag cards across, a Gantt chart and an issues list.
+- **Edit tasks in place** in every view: click a name, date, owner, status or other detail to change it without opening the task panel (see below).
 - Tasks with start, end and due dates, owner, bucket, status, % complete, priority, milestones, subtasks, effort and notes.
 - All four dependency types (finish-to-start, start-to-start, finish-to-finish, start-to-finish) with lag or lead.
 - Gantt chart with dependency arrows, critical path in red, baseline bars, due-date markers and a today line.
@@ -16,6 +17,19 @@ A personal, Planner Premium-style project planner. It runs as a static site on G
 - **Command bar** for quick schedule changes, and an **Ask Claude** button that opens Claude with the plan's details filled in.
 - "Check schedule" proposes pushing tasks later when a dependency is broken, and only applies the moves you approve.
 - An issues list that flags broken or circular dependencies, finishes past the due date, overdue work, slippage from baseline, missing dates or owners, unlinked tasks, milestones with nothing leading to them, and buckets with no review or sign-off step.
+
+## Editing in place
+
+Click (or tap) a detail to change it right where it is. Press **Enter** or click away to save, **Esc** to cancel. The **⤢** button opens the full task panel for everything else (notes, dependencies, subtasks, milestone, updates).
+
+| View | What you can edit in place |
+| --- | --- |
+| Grid | Task name, bucket, owner, start, end, due, status, progress and priority. Summary rows: name, bucket, owner and due (their dates and progress roll up from subtasks). |
+| Board | Name, progress, owner, start and end, priority, status and bucket (whichever the board isn't grouped by). Dragging between columns still works. |
+| Gantt | Task name, start and end in the task list on the left (start and end are hidden on a phone). |
+| Issues | Task name, owner, start, end, due and status under each issue, so you can fix the problem from the list. |
+
+Edits in place follow the same rules as the task panel: dates snap to working days, a new start keeps the task's length, the due date follows the end date when it was matching it, milestones stay one day, and status and % complete keep each other in step. Every date change is logged with the reason "Edited in the grid" (or board, Gantt chart, issues list). If other tasks depend on one you moved, the scenario comparison opens before anything is saved. Typing a new owner adds them to People.
 
 ## Working days and holidays
 
@@ -117,6 +131,7 @@ Claude can read and update the same Google Sheet through the Google Drive connec
 | `app.js` | Google sign-in, Sheets sync and all the views |
 | `styles.css` | Styling |
 | `tests/core.test.js` | Tests for the scheduling logic: `node tests/core.test.js` |
+| `tests/edit.test.js` | Tests for editing in place: `node tests/edit.test.js` |
 | `tests/calendar.test.js` | Tests for the working-day calendar: `node tests/calendar.test.js` |
 | `tests/fixture.js` | The Christmas campaign used by the tests |
 | `tests/scenario.test.js` | Tests for scenarios and commands, using the Christmas campaign: `node tests/scenario.test.js` |
