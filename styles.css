@@ -340,3 +340,51 @@ dialog:has(.dlg.scen) { width: min(920px, 96vw); }
 .legend .lg-wk, .legend .lg-hol { display: inline-block; width: 12px; height: 10px; border-radius: 2px; vertical-align: middle; }
 .legend .lg-wk { background: #eceef2; }
 .legend .lg-hol { background: #fde7e7; }
+
+/* inline editing */
+.ie { display: inline-block; min-width: 24px; min-height: 20px; padding: 1px 4px; margin: -1px -4px; border-radius: 5px; cursor: text; vertical-align: middle; }
+.ie:hover { background: var(--accent-soft); box-shadow: inset 0 0 0 1px #c8d8f6; }
+.ie:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+/* Empty fields show what goes there when you point at the row, card or task. */
+.ie:empty::before { content: attr(data-ph); color: transparent; font-weight: 400; }
+tr:hover .ie:empty::before, .card:hover .ie:empty::before, .g-row:hover .ie:empty::before, .issues li:hover .ie:empty::before, .ie:empty:focus::before { color: #b3b9c3; }
+@media (hover: none) { .ie:empty::before { color: #c4c9d1; } }
+.ie.grow { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.ie.block { display: block; }
+.ie.editing { background: none; box-shadow: none; padding: 0; margin: -3px -4px; }
+.ie.editing input, .ie.editing select { padding: 3px 6px; font-weight: 400; min-width: 90px; }
+.ie.editing input[type=number] { width: 72px; min-width: 0; }
+.ie.saving { opacity: .55; }
+td > .ie { display: block; }
+.grid td.name .ie.editing input { min-width: 180px; }
+.name-cell { display: flex; align-items: center; gap: 2px; }
+.open-btn { flex: none; font-size: 13px; padding: 2px 5px; opacity: .35; }
+tr:hover .open-btn, .card:hover .open-btn, .g-row:hover .open-btn, .issues li:hover .open-btn, .open-btn:focus-visible { opacity: 1; }
+@media (hover: none) { .open-btn { opacity: .7; } }
+.pct { display: inline-flex; align-items: center; gap: 6px; }
+.pct small { color: var(--muted); min-width: 30px; }
+.card .pct { display: flex; }
+.card .pct .bar.sm { flex: 1; }
+.card-name { display: flex; align-items: flex-start; gap: 2px; }
+.card-name .ie.grow { white-space: normal; }
+.card-meta { align-items: center; }
+.card .ie { cursor: text; }
+
+/* Gantt task list: name, start and end */
+.g-left { flex-basis: 360px; min-width: 0; max-width: 360px; }
+.g-row, .g-lhead { gap: 2px; }
+.g-row .ie.grow { white-space: nowrap; }
+.g-lhead .grow { flex: 1; }
+.g-dates { flex: none; display: flex; gap: 4px; font-size: 12px; color: var(--muted); font-weight: 400; }
+.g-dates > span, .g-dates > .ie { width: 62px; margin: 0; }
+.ie-sp { display: inline-block; }
+.g-row .g-dates .ie.editing { width: auto; }
+.g-row .g-dates .ie.editing input { min-width: 130px; }
+
+/* issues: quick fixes */
+.iss-top { display: flex; align-items: center; gap: 2px; }
+.iss-msg { color: var(--muted); }
+.iss-fields { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12px; margin-top: 4px; }
+.iss-f .muted { margin-right: 2px; }
+@media (max-width: 700px) { .g-dates { display: none; } .g-left { max-width: 130px; } }
+.issues li .ie { color: var(--ink); }

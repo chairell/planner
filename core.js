@@ -748,7 +748,71 @@
     return { error: 'I couldn’t read that as a schedule change.' };
   }
 
+  /* One field changed in place (grid cell, board card, Gantt row, issue).
+     Applies the same rules as the task panel: dates snap to working days,
+     a new start keeps the length, the due date follows the end date when it
+     was matching it, milestones are one day, and status and % complete keep
+     each other in step. Returns { task, note } or { error }. */
+  const EDIT_FIELDS = ['Task name', 'Bucket', 'Owner', 'Start date', 'End date', 'Due date', 'Status', '% complete', 'Priority'];
+  function applyEdit(old, field, value, cal) {
+    cal = cal || ALL_DAYS;
+    if (!EDIT_FIELDS.includes(field)) return { error: `“${field}” can't be edited here.` };
+    const t = Object.assign({}, old);
+    const v = String(value ?? '').trim();
+    const ms = isYes(t.Milestone);
+    let note = '';
+    const say = (n, to, what) => `${fromDnum(n)} is ${/weekend/i.test(cal.name(n)) ? 'a weekend' : cal.name(n)}, so the ${what} moved to ${fromDnum(to)}.`;
+    const oldEnd = t['End date'] || '';
+    if (field === 'Task name' && !v) return { error: 'Give the task a name.' };
+    if (field === 'Start date' || field === 'End date') {
+      const s0 = dnum(t['Start date']), e0 = dnum(t['End date']);
+      const dur = s0 != null && e0 != null && e0 >= s0 ? Math.max(1, cal.count(s0, e0)) : null;
+      if (v && dnum(v) == null) return { error: 'That isn’t a date.' };
+      let n = v ? dnum(v) : null;
+      if (field === 'Start date') {
+        if (n != null && !cal.isWork(n)) { const to = cal.next(n); note = say(n, to, 'start'); n = to; }
+        t['Start date'] = n == null ? '' : fromDnum(n);
+        if (n != null) {
+          if (ms) t['End date'] = t['Start date'];
+          else if (dur != null) t['End date'] = fromDnum(cal.date(cal.idx(n) + dur - 1));
+          else if (e0 != null && e0 < n) t['End date'] = t['Start date'];
+        }
+      } else {
+        if (n != null && !cal.isWork(n)) { const to = cal.prev(n); note = say(n, to, 'end'); n = to; }
+        t['End date'] = n == null ? '' : fromDnum(n);
+        if (n != null) {
+          if (ms) t['Start date'] = t['End date'];
+          else if (s0 == null ? dur != null : n < s0) t['Start date'] = fromDnum(cal.date(cal.idx(n) - (dur || 1) + 1));
+        }
+      }
+      // The due date follows the end date unless you've set a different one.
+      if (t['End date'] !== oldEnd && (!t['Due date'] || t['Due date'] === oldEnd)) t['Due date'] = t['End date'];
+    } else if (field === 'Due date') {
+      if (v && dnum(v) == null) return { error: 'That isn’t a date.' };
+      t['Due date'] = v ? fromDnum(dnum(v)) : '';
+    } else if (field === 'Status' || field === '% complete') {
+      let pct = field === '% complete' ? (v === '' ? 0 : Number(v)) : (t['% complete'] === '' || t['% complete'] == null ? 0 : Number(t['% complete']));
+      if (!isFinite(pct)) return { error: 'Progress is a number from 0 to 100.' };
+      pct = Math.max(0, Math.min(100, Math.round(pct)));
+      let st = field === 'Status' ? (v || 'Not started') : (t.Status || 'Not started');
+      if (field === 'Status') {
+        if (st === 'Completed') pct = 100;
+        else if (pct === 100 || st === 'Not started') pct = 0;   // reopening a finished task starts it again
+      } else if (pct === 100) st = 'Completed';
+      else if (pct > 0 && st === 'Not started') st = 'In progress';
+      else if (st === 'Completed') st = 'In progress';
+      t.Status = st; t['% complete'] = pct;
+    } else {
+      t[field] = v;
+    }
+    const s = dnum(t['Start date']), e = dnum(t['End date']);
+    if (s != null && e != null && e < s) return { error: 'The end date is before the start date.' };
+    t['Duration (days)'] = s != null && e != null ? cal.count(s, e) : '';
+    return { task: t, note };
+  }
+
   const api = {
+    applyEdit, EDIT_FIELDS,
     DAY, pad, todayISO, nowStamp, parseDate, parseDateTime, dnum, fromDnum, isYes, isDone,
     TYPE_NAMES, depType, lagOf, minStart, model, proposals, createsCycle, issues, summary, arrowPath,
     isWeekend, weekendDays, leavesOf, shiftSeeds, startSeeds, scenarios, parseLooseDate, findTask, parseCommand,
